@@ -8,7 +8,8 @@ from speech.tts.tts import TTSService
 class AudioQueue:
     def __init__(self, tts: TTSService | None = None) -> None:
         self.tts = tts or TTSService()
-        self._queue: asyncio.Queue[str | None] = asyncio.Queue()
+        # Each text with the future set once its speech has been made.
+        self._queue: asyncio.Queue[tuple[str, asyncio.Future] | None] = asyncio.Queue()
         self._consumer: asyncio.Task | None = None
 
     async def start(self) -> None:
@@ -21,12 +22,18 @@ class AudioQueue:
             name="tts-audio-queue",
         )
 
-    def enqueue(self, text: str) -> None:
+    def enqueue(self, text: str) -> asyncio.Future:
+        """Done once the text's speech has been made, while it may still be
+        playing; cancelled if the queue is cancelled first."""
         if self._consumer is None:
             raise RuntimeError("Audio Queue ยังไม่ได้เริ่มทำงาน")
 
+        synthesized = asyncio.get_running_loop().create_future()
         if isinstance(text, str) and text.strip():
-            self._queue.put_nowait(text.strip())
+            self._queue.put_nowait((text.strip(), synthesized))
+        else:
+            synthesized.set_result(None)
+        return synthesized
 
     async def wait_until_idle(self) -> None:
         await self._queue.join()
@@ -38,10 +45,12 @@ class AudioQueue:
     async def cancel(self) -> None:
         while True:
             try:
-                self._queue.get_nowait()
+                item = self._queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
             else:
+                if item is not None:
+                    item[1].cancel()
                 self._queue.task_done()
 
         await asyncio.to_thread(self.stop_playback)
@@ -67,12 +76,18 @@ class AudioQueue:
 
     async def _consume(self) -> None:
         while True:
-            text = await self._queue.get()
+            item = await self._queue.get()
 
             try:
-                if text is None:
+                if item is None:
                     return
 
-                await self.tts.speak(text)
+                text, synthesized = item
+                try:
+                    await self.tts.speak(text, synthesized)
+                finally:
+                    # Stopped part way, for example by cancel().
+                    if not synthesized.done():
+                        synthesized.cancel()
             finally:
                 self._queue.task_done()

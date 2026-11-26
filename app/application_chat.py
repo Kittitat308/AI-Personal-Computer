@@ -12,6 +12,7 @@ class ChatMixin:
             user_id = self.state.current_user_id
             try:
                 await self.controller.set_active_user(user_id)
+                self.skill_choices = await asyncio.to_thread(self.database.get_skill_choices, user_id)
             except Exception as error:
                 errors.append(f"เตรียมข้อมูลผู้ใช้ไม่สำเร็จ: {error}")
 
@@ -71,6 +72,9 @@ class ChatMixin:
                 self.push_to_talk_recording = False
                 self.resume_voice_listener_after_push = False
                 self.current_operation = None
+                self.last_turn = None
+                self.skill_choices = {}
+                self.window.chat.hide_report_button()
                 self._refresh_settings()
 
     def _on_typed_message(self, text: str) -> None:
@@ -100,7 +104,7 @@ class ChatMixin:
             if self.stt.is_shutdown_command(text):
                 self.window.close()
                 return
-            await self.process_message(text, busy_already=True)
+            await self.process_message(text, busy_already=True, source="speech")
         except Exception as error:
             print(f"STT ERROR: {error}")
             failed = True
@@ -112,41 +116,140 @@ class ChatMixin:
             if failed and not self.operation_canceling:
                 self.window.chat.show_activity_error("แปลงเสียงเป็นข้อความล้มเหลว")
 
-    async def process_message(self, text: str, busy_already: bool = False) -> None:
+    async def process_message(
+        self, text: str, busy_already: bool = False, source: str = "typed"
+    ) -> None:
         if self.state.assistant_busy and not busy_already:
             return
+        # A new request replaces the last one's record, reported or not.
+        self.last_turn = None
+        self.window.chat.hide_report_button()
         self.state.assistant_busy = True
         self.window.chat.set_busy(True, "AI กำลังประมวลผล")
         self.window.chat.add_message(text, "user")
+        turn = {"source": source, "text": text, "translation": None, "chat": None, "worker": None}
         try:
             if self.ai_start is not None and not self.ai_start.done():
                 self.window.chat.set_busy(True, "กำลังโหลด AI")
                 await asyncio.shield(self.ai_start)
                 self.window.chat.set_busy(True, "AI กำลังประมวลผล")
-            chat = await self.controller.generate_chat(text)
-            task = chat["task"]
-            if task is None:
-                self.window.chat.add_message(chat["respond"], "assistant")
-                self._speak(chat["respond"])
-            else:
-                # When a skill runs, only its answer is shown and spoken: Chat's
-                # own reply was written before the skill ran and can be wrong.
-                worker = await self.controller.execute_worker(task)
-                self.window.chat.add_message(worker["response"], "result")
-                self._speak(worker["response"])
+            # A skill being replaced by the skill builder is never run half way.
+            async with self.controller.task_lock:
+                chat = await self.controller.generate_chat(text)
+                task = chat["task"]
+                turn["translation"] = (chat.get("translation") or {}).get("text")
+                turn["chat"] = {"skill_id": task["skill_id"] if task else "", "respond": chat["respond"]}
+                if task is None:
+                    answer, role = chat["respond"], "assistant"
+                else:
+                    # When a skill runs, only its answer is shown and spoken: Chat's
+                    # own reply was written before the skill ran and can be wrong.
+                    worker = await self.controller.execute_worker(task)
+                    turn["worker"] = worker
+                    answer, role = worker["response"], "result"
+            self.window.chat.add_message(answer, role)
+            self._offer_report(turn, self._speak(answer))
             if self.state.tts_enabled:
                 self.window.chat.set_busy(True, "กำลังสร้างเสียงตอบกลับ")
                 await self.audio_queue.wait_until_idle()
+        except asyncio.CancelledError:
+            raise
         except Exception as error:
+            turn["error"] = str(error)
+            if getattr(error, "worker_record", None):
+                turn["worker"] = error.worker_record
+            self._offer_report(turn, None)
             self._show_error(f"เกิดข้อผิดพลาด: {error}")
         finally:
             if not self.operation_canceling:
                 self.state.assistant_busy = False
                 self.window.chat.set_busy(False)
 
-    def _speak(self, text: str) -> None:
+    def _speak(self, text: str) -> asyncio.Future | None:
         if self.state.tts_enabled:
-            self.audio_queue.enqueue(text)
+            return self.audio_queue.enqueue(text)
+        return None
+
+    def _offer_report(self, turn: dict, synthesized: asyncio.Future | None) -> None:
+        """Keep the turn and show the report button once its answer's speech
+        has been made (at once without speech). A stopped turn shows none."""
+        self.last_turn = turn
+
+        def show(_future=None) -> None:
+            if self.last_turn is turn and not (synthesized and synthesized.cancelled()):
+                self.window.chat.show_report_button()
+
+        if synthesized is None:
+            show()
+        else:
+            synthesized.add_done_callback(show)
+
+    def _skill_enabled(self, skill_id: str) -> bool:
+        if skill_id in self.skill_choices:
+            return self.skill_choices[skill_id]
+        return (DEFAULT_SKILL_DIR / skill_id).is_dir()
+
+    def open_skills(self) -> None:
+        if not self.state.logged_in:
+            return
+        catalog = self.controller.registry.catalog()
+        self.window.skills.set_skills([
+            (skill_id, catalog[skill_id], self._skill_enabled(skill_id))
+            for skill_id in sorted(catalog)
+        ])
+        self.window.show_skills()
+
+    def _on_skill_toggled(self, skill_id: str, enabled: bool) -> None:
+        user_id = self.state.current_user_id
+        if user_id is None:
+            return
+        self.skill_choices[skill_id] = enabled
+        # Chat picks up the change with the next request.
+        self.database.set_skill_enabled(user_id, skill_id, enabled)
+
+    def report_last_turn(self) -> None:
+        turn, self.last_turn = self.last_turn, None
+        self.window.chat.hide_report_button()
+        if turn is None or self.state.current_user_id is None:
+            return
+        if self.skill_builder_task is not None and not self.skill_builder_task.done():
+            self.window.chat.show_activity_error("กำลังแก้ไขจากรายงานก่อนหน้าอยู่ กรุณารอสักครู่")
+            return
+        self.skill_builder_task = asyncio.create_task(
+            self._fix_from_report(turn, self.state.current_user_id)
+        )
+
+    async def _fix_from_report(self, turn: dict, user_id: int) -> None:
+        """Claude checks the reported request and fixes skills if needed,
+        while the user keeps using the system."""
+        self.window.chat.add_message("ส่งรายงานให้ Claude ตรวจแล้ว ระหว่างนี้ใช้งานต่อได้ครับ", "assistant")
+        request = (
+            "The user pressed the report button after this request. Find what went "
+            "wrong, if anything, and fix it.\n\n"
+            + json.dumps(turn, ensure_ascii=False, indent=2)
+        )
+        try:
+            result = await self.controller.build_skills(
+                request, progress=lambda text: self.window.chat.show_activity_error(text)
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            print(f"SKILL BUILDER ERROR: {error}")
+            result = {"status": "failed", "message": "ตรวจรายงานไม่สำเร็จครับ", "error": str(error)}
+        # A skill Claude made for this user is on for them only; others turn it on themselves.
+        for skill_id in result.get("created", []):
+            await asyncio.to_thread(self.database.set_skill_enabled, user_id, skill_id, True)
+            if self.state.current_user_id == user_id:
+                self.skill_choices[skill_id] = True
+        # Kept with the report, so what Claude did can be looked at later.
+        reports = self.project_root / "data" / "users" / str(user_id) / "reports"
+        reports.mkdir(parents=True, exist_ok=True)
+        path = reports / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
+        path.write_text(json.dumps({"turn": turn, "result": result}, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+        if self.state.current_user_id == user_id and result.get("message"):
+            self.window.chat.add_message("ผลการตรวจรายงาน: " + result["message"], "assistant")
 
     def open_profile_menu(self, anchor) -> None:
         self.window.show_profile_menu(
@@ -155,6 +258,7 @@ class ChatMixin:
                 "rename": self.rename_user,
                 "face": self.manage_face,
                 "password": self.change_password,
+                "skills": self.open_skills,
                 "logout": self.logout,
             },
         )

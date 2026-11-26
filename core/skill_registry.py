@@ -33,9 +33,13 @@ SKILL_SERVER_FILE = "server.py"
 # no worker, and speaks what it prints.
 SKILL_ACTION_FILE = "action.py"
 ACTION_TIMEOUT_SECONDS = 30
+# Starting a service such as the browser from cold can take most of a minute.
+ACTION_WITH_SERVICES_TIMEOUT_SECONDS = 90
 SKILL_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 # A service folder holds these files; its folder name is the service name.
 SERVICE_MANIFEST_FILE = "service.json"
+# How a skill uses the service, for whoever writes skills (such as Claude).
+SERVICE_USAGE_FILE = "usage.md"
 
 
 @dataclass(frozen=True)
@@ -200,13 +204,16 @@ _reported_problems: set[str] = set()
 
 def _code_version(directory: Path) -> tuple:
     # skill.md and skill.json are read fresh for every task and message, and
-    # the skill's server reads neither, so editing them needs no restart.
+    # the skill's server reads neither (nor a service its usage.md), so
+    # editing them needs no restart.
     return tuple(sorted(
         (str(path.relative_to(directory)), path.stat().st_mtime_ns, path.stat().st_size)
         for path in directory.rglob("*")
         if path.is_file()
         and "__pycache__" not in path.parts
-        and path.name not in (SKILL_INSTRUCTION_FILE, SKILL_MANIFEST_FILE, SERVICE_MANIFEST_FILE)
+        and path.name not in (
+            SKILL_INSTRUCTION_FILE, SKILL_MANIFEST_FILE, SERVICE_MANIFEST_FILE, SERVICE_USAGE_FILE
+        )
     ))
 
 
@@ -418,6 +425,8 @@ class SkillRegistry:
         """Run an action skill's action.py; what it prints is the spoken answer."""
         definition = self.definitions[skill_id]
         environment = {**os.environ, **self.user_env, **await self._service_addresses(definition)}
+        # Thai answers print as UTF-8 whatever the console's code page is.
+        environment["PYTHONIOENCODING"] = "utf-8"
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             str(definition.directory / SKILL_ACTION_FILE),
@@ -429,7 +438,8 @@ class SkillRegistry:
         )
         try:
             stdout, stderr = await asyncio.wait_for(
-                process.communicate(), ACTION_TIMEOUT_SECONDS
+                process.communicate(),
+                ACTION_WITH_SERVICES_TIMEOUT_SECONDS if definition.uses else ACTION_TIMEOUT_SECONDS,
             )
         except (asyncio.TimeoutError, asyncio.CancelledError):
             process.kill()
@@ -484,6 +494,23 @@ class SkillRegistry:
         async with self._session(tool.skill_id) as session:
             result = await session.call_tool(tool.name, arguments)
             return result.model_dump(mode="json", exclude_none=True)
+
+    async def install_skill(self, skill_id: str, source: Path) -> Path | None:
+        """Put a finished draft into use, replacing the skill of that name.
+
+        The skill's server is stopped first (Windows will not empty a folder a
+        running server works in); the next use starts it with the new code.
+        The replaced version is kept in REMOVED_SKILL_DIR; its path is returned.
+        """
+        runtime = self.runtimes.pop(skill_id, None)
+        if runtime is not None:
+            await runtime.close()
+        kept = _set_aside(skill_id)
+        shutil.copytree(
+            source, SKILL_DIR / skill_id,
+            ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True,
+        )
+        return kept
 
     async def close(self) -> None:
         # Skills first, so none is left using a service that has stopped.

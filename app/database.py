@@ -134,6 +134,16 @@ class Database:
                 INSERT OR IGNORE INTO device_settings(user_id)
                 SELECT id FROM users;
 
+                -- Each user's own choice for a skill. A skill with no row is
+                -- on when it is one of the system's own skills, off otherwise.
+                CREATE TABLE IF NOT EXISTS user_skills (
+                    user_id INTEGER NOT NULL,
+                    skill_id TEXT NOT NULL,
+                    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+                    PRIMARY KEY (user_id, skill_id),
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+
                 -- AI choices and API keys from when other AIs could be picked.
                 DROP TABLE IF EXISTS ai_settings;
                 DROP TABLE IF EXISTS ai_api_keys;
@@ -292,6 +302,25 @@ class Database:
             connection.execute(
                 f"UPDATE device_settings SET {column} = ? WHERE user_id = ?",
                 (int(enabled), user_id),
+            )
+
+    def get_skill_choices(self, user_id: int) -> dict[str, bool]:
+        """The skills the user turned on or off; others follow the default."""
+        with self._lock, self._connection() as connection:
+            rows = connection.execute(
+                "SELECT skill_id, enabled FROM user_skills WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+        return {str(row["skill_id"]): bool(row["enabled"]) for row in rows}
+
+    def set_skill_enabled(self, user_id: int, skill_id: str, enabled: bool) -> None:
+        with self._lock, self._connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO user_skills(user_id, skill_id, enabled) VALUES (?, ?, ?)
+                ON CONFLICT(user_id, skill_id) DO UPDATE SET enabled = excluded.enabled
+                """,
+                (user_id, skill_id, int(enabled)),
             )
 
     def authenticate(self, username: str, password: str) -> User | None:

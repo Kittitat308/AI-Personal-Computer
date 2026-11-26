@@ -9,6 +9,9 @@ from app.ui_dialogs import (
 )
 
 
+REPORT_BUTTON_MS = 10_000
+
+
 class ChatPage(QWidget):
     message_submitted = Signal(str)
     profile_requested = Signal(object)
@@ -16,6 +19,7 @@ class ChatPage(QWidget):
     voice_mode_changed = Signal(str)
     manual_mic_requested = Signal(bool)
     stop_requested = Signal()
+    report_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -152,7 +156,20 @@ class ChatPage(QWidget):
         self.activity_status = QLabel("")
         self.activity_status.setAlignment(Qt.AlignRight)
         self.activity_status.setObjectName("activityStatus")
-        column.addWidget(self.activity_status)
+        # Shown for a while after each answer, so the user can report a wrong one.
+        self.report_button = QPushButton("รายงานปัญหา")
+        self.report_button.setObjectName("report")
+        self.report_button.setToolTip("ส่งคำสั่งและคำตอบรอบนี้ให้ระบบตรวจและแก้ไข")
+        self.report_button.setVisible(False)
+        self.report_button.clicked.connect(self._report)
+        self.report_timer = QTimer(self)
+        self.report_timer.setSingleShot(True)
+        self.report_timer.setInterval(REPORT_BUTTON_MS)
+        self.report_timer.timeout.connect(self.hide_report_button)
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.activity_status, 1)
+        status_row.addWidget(self.report_button)
+        column.addLayout(status_row)
         column.addWidget(composer)
         center.addLayout(column, 1)
         outer.addLayout(center, 1)
@@ -162,6 +179,18 @@ class ChatPage(QWidget):
             self.stop_requested.emit()
         else:
             self._submit()
+
+    def show_report_button(self) -> None:
+        self.report_button.setVisible(True)
+        self.report_timer.start()
+
+    def hide_report_button(self) -> None:
+        self.report_timer.stop()
+        self.report_button.setVisible(False)
+
+    def _report(self) -> None:
+        self.hide_report_button()
+        self.report_requested.emit()
 
     def _toggle_manual_mic(self) -> None:
         if not self.mic_button.isEnabled() or self._busy:
@@ -375,6 +404,68 @@ class ChatPage(QWidget):
             self.set_mic_enabled(enabled)
 
 
+class SkillsPage(QWidget):
+    """The user's own on/off switch for every skill on this computer."""
+
+    back_requested = Signal()
+    toggled = Signal(str, bool)
+
+    def __init__(self):
+        super().__init__()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 8, 8, 12)
+        top = QFrame()
+        top.setObjectName("topBar")
+        top_layout = QHBoxLayout(top)
+        back = QPushButton("‹")
+        back.clicked.connect(self.back_requested)
+        title = QLabel("Skill")
+        title.setObjectName("pageTitle")
+        top_layout.addWidget(back)
+        top_layout.addWidget(title)
+        top_layout.addStretch()
+        outer.addWidget(top)
+        note = QLabel("เปิดเฉพาะ Skill ที่ต้องการใช้ ระบบจะเลือกจาก Skill ที่เปิดไว้เท่านั้น")
+        note.setObjectName("muted")
+        outer.addWidget(note)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setObjectName("panel")
+        self.list_widget = QWidget()
+        self.list_layout = QVBoxLayout(self.list_widget)
+        self.list_layout.setContentsMargins(20, 16, 20, 16)
+        self.list_layout.setSpacing(10)
+        self.list_layout.addStretch()
+        scroll.setWidget(self.list_widget)
+        outer.addWidget(scroll, 1)
+
+    def set_skills(self, skills: list[tuple[str, str, bool]]) -> None:
+        """(skill ID, description, enabled) for each skill."""
+        clear_layout(self.list_layout)
+        for skill_id, description, enabled in skills:
+            card = QFrame()
+            card.setObjectName("deviceCard")
+            row = QHBoxLayout(card)
+            row.setContentsMargins(16, 12, 14, 12)
+            text = QVBoxLayout()
+            name = QLabel(skill_id)
+            name.setStyleSheet("font-weight:600;")
+            detail = QLabel(description)
+            detail.setWordWrap(True)
+            detail.setStyleSheet("color:#9db0c9;font-size:13px;")
+            text.addWidget(name)
+            text.addWidget(detail)
+            toggle = ToggleSwitch()
+            toggle.setChecked(enabled)
+            toggle.toggled.connect(
+                lambda value, item=skill_id: self.toggled.emit(item, value)
+            )
+            row.addLayout(text, 1)
+            row.addWidget(toggle)
+            self.list_layout.addWidget(card)
+        self.list_layout.addStretch()
+
+
 class MainWindow(QMainWindow):
     close_requested = Signal()
 
@@ -387,8 +478,10 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.login = LoginPage()
         self.chat = ChatPage()
+        self.skills = SkillsPage()
         self.stack.addWidget(self.login)
         self.stack.addWidget(self.chat)
+        self.stack.addWidget(self.skills)
         self.setCentralWidget(self.stack)
 
     def show_login(self) -> None:
@@ -397,12 +490,16 @@ class MainWindow(QMainWindow):
     def show_chat(self) -> None:
         self.stack.setCurrentWidget(self.chat)
 
+    def show_skills(self) -> None:
+        self.stack.setCurrentWidget(self.skills)
+
     def show_profile_menu(self, anchor, callbacks: dict[str, Callable]) -> None:
         menu = QMenu(self)
         for text, key, icon_kind in (
             ("แก้ไขชื่อผู้ใช้", "rename", "user"),
             ("จัดการใบหน้า", "face", "face"),
             ("เปลี่ยนรหัสผ่าน", "password", "lock"),
+            ("Skill", "skills", "settings"),
             ("ออกจากระบบ", "logout", "logout"),
         ):
             if key == "logout":

@@ -34,13 +34,17 @@ class TTSService:
 
         return WayuTTS()
 
-    async def speak(self, text: str) -> bool:
+    async def speak(self, text: str, synthesized: asyncio.Future | None = None) -> bool:
+        """``synthesized`` is set once the last chunk is made, before it has
+        finished playing, or at once when nothing is spoken."""
         cleaned_text = self.clean_text(text)
 
         if not cleaned_text:
+            self._mark(synthesized)
             return False
 
         if self._engine is None:
+            self._mark(synthesized)
             print("\nTTS ERROR:\nระบบเสียงพูดยังไม่ได้เริ่มทำงาน\n")
             return False
 
@@ -52,6 +56,8 @@ class TTSService:
             for index in range(len(chunks)):
                 audio = await upcoming
                 upcoming = None
+                if index + 1 == len(chunks):
+                    self._mark(synthesized)
                 if index + 1 < len(chunks):
                     upcoming = asyncio.create_task(
                         asyncio.to_thread(self._engine.synthesize, chunks[index + 1])
@@ -62,10 +68,16 @@ class TTSService:
             return True
         except Exception as error:
             print(f"\nTTS ERROR:\n{error}\n")
+            self._mark(synthesized)
             return False
         finally:
             if upcoming is not None:
                 upcoming.cancel()
+
+    @staticmethod
+    def _mark(synthesized: asyncio.Future | None) -> None:
+        if synthesized is not None and not synthesized.done():
+            synthesized.set_result(None)
 
     async def close(self) -> None:
         self._engine = None

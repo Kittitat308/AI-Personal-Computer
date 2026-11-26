@@ -12,7 +12,9 @@ class WorkerAI:
         self.registry = registry
         self.system_prompt = (PROMPT_DIR / "worker.md").read_text(encoding="utf-8").strip()
 
-    async def execute(self, raw_task: dict[str, Any]) -> dict[str, Any]:
+    async def execute(
+        self, raw_task: dict[str, Any], trace: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         task = validate_task(raw_task)
         definitions = self.registry.resolve([task["skill_id"]])
         await self.registry.start_runtimes(definitions)
@@ -29,5 +31,6 @@ class WorkerAI:
             skill_instructions=skill_instructions,
             tools=tools,
             call_tool=self.registry.call_tool,
+            trace=trace,
         )
         return validate_worker_result(result)

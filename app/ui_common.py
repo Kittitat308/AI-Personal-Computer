@@ -68,6 +68,8 @@ QPushButton#primary { background: #087cf0; border-color: #1597ff; font-weight: 6
 QPushButton#primary:hover { background: #0868c8; border-color: #2e9bff; }
 QPushButton#stop { background: #ff3347; color: white; border-color: #ff5969; font-weight: 700; }
 QPushButton#stop:hover { background: rgba(255, 80, 97, 225); }
+QPushButton#report { background: #d92436; color: white; border: 1px solid #ff5969; border-radius: 14px; padding: 6px 16px; font-weight: 700; }
+QPushButton#report:hover { background: #ff3347; }
 QPushButton#danger, QPushButton#cancel { background: #d93645; color: white; border-color: #f05a67; font-weight: 600; }
 QPushButton#danger:hover, QPushButton#cancel:hover { background: #ad2735; border-color: #ff6d79; }
 QPushButton:disabled { background: #0b1726; color: #71859f; border: 1px solid #344c68; }

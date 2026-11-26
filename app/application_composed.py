@@ -29,6 +29,14 @@ class DesktopApplication(
         self.face = FaceService(self.database)
         self.controller = GUIController()
         self.ai_start: asyncio.Task | None = None
+        # The last request and its answers, kept until the next request so the
+        # user can report it.
+        self.last_turn: dict | None = None
+        self.skill_builder_task: asyncio.Task | None = None
+        # The signed-in user's own skill choices; a skill with none is on when
+        # it is one of the system's own skills.
+        self.skill_choices: dict[str, bool] = {}
+        self.controller.skill_enabled = self._skill_enabled
         self.stt = GUISTTService()
         self.stt_ready = False
         self.audio_queue = AudioQueue()
@@ -104,3 +112,6 @@ class DesktopApplication(
         self.window.chat.voice_mode_changed.connect(self._on_voice_mode_changed)
         self.window.chat.manual_mic_requested.connect(self._on_manual_mic_requested)
         self.window.chat.stop_requested.connect(self.stop_current_operation)
+        self.window.chat.report_requested.connect(self.report_last_turn)
+        self.window.skills.back_requested.connect(self.window.show_chat)
+        self.window.skills.toggled.connect(self._on_skill_toggled)

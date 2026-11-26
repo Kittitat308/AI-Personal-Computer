@@ -18,7 +18,7 @@ from app.ui_dialogs import (
     NoticeDialog,
     OtpDialog,
 )
-from app.ui_pages import ChatPage, MainWindow, numpy_to_pixmap
+from app.ui_pages import ChatPage, MainWindow, SkillsPage, numpy_to_pixmap
 
 __all__ = [
     "ChatPage",
@@ -33,6 +33,7 @@ __all__ = [
     "OtpDialog",
     "ProfileButton",
     "STYLE",
+    "SkillsPage",
     "ToggleSwitch",
     "clear_layout",
     "make_icon",

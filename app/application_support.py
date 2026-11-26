@@ -1,5 +1,6 @@
 import asyncio
 import hmac
+import json
 import secrets
 import time
 from pathlib import Path
@@ -8,6 +9,7 @@ import numpy as np
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from app.database import Database
+from core.config import DEFAULT_SKILL_DIR
 from app.face import FaceService
 from app.gui_controller import GUIController
 from app.hardware import HardwareManager
@@ -31,6 +33,7 @@ from speech.tts import AudioQueue
 __all__ = [
     "asyncio",
     "hmac",
+    "json",
     "secrets",
     "time",
     "Path",
@@ -39,6 +42,7 @@ __all__ = [
     "QTimer",
     "Signal",
     "Database",
+    "DEFAULT_SKILL_DIR",
     "FaceService",
     "GUIController",
     "HardwareManager",

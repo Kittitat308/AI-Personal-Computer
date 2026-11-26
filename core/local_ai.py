@@ -451,7 +451,11 @@ class LocalAI:
 
     async def execute_worker(
         self, *, task, system_prompt, skill_instructions, tools, call_tool: ToolCallback,
+        trace: list[dict[str, Any]] | None = None,
     ):
+        """``trace`` gets every step the model takes: each tool call with its
+        arguments and result, and any text it wrote instead of a call."""
+        trace = [] if trace is None else trace
         tools_by_name = {tool.name: tool for tool in tools}
         tools_payload = [tool.as_openai_tool() for tool in tools]
         # Everything that is the same for every task of these skills stays in
@@ -493,6 +497,8 @@ class LocalAI:
                 or self._bare_name_call(content, tools_by_name)
             )
             if not calls:
+                if content.strip():
+                    trace.append({"text": content.strip()})
                 break
             used_tool = True
             terminal = False
@@ -526,6 +532,12 @@ class LocalAI:
                     arguments = json.loads(arguments)
                 output = await call_tool(tool, arguments)
                 payload = self._tool_result_payload(output)
+                trace.append({
+                    "tool": tool.name,
+                    "arguments": arguments,
+                    "result": payload,
+                    "error": bool(output.get("isError")),
+                })
                 # A tool that finished the whole task can give the spoken
                 # answer itself, which saves the model's final step.
                 if (
