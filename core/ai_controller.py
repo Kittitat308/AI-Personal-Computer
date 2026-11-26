@@ -1,3 +1,4 @@
+import asyncio
 import time
 
 from core.chat import ChatAI
@@ -42,6 +43,15 @@ class AIController:
         return {**result, "translation": translation}
 
     async def execute_worker(self, task: dict) -> dict:
+        if self.registry.definitions[task["skill_id"]].type == "action":
+            # An action skill needs no worker: it runs as soon as Chat picks it.
+            try:
+                return {"status": "success", "response": await self.registry.run_action(task["skill_id"])}
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                print(f"ACTION ERROR: {error}")
+                return {"status": "failed", "response": "ทำคำสั่งไม่สำเร็จครับ"}
         return await self.worker.execute(task)
 
     async def start(self) -> None:

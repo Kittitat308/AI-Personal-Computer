@@ -28,6 +28,11 @@ from core.config import (
 # the skill ID. Nothing has to be registered in code.
 SKILL_MANIFEST_FILE = "skill.json"
 SKILL_SERVER_FILE = "server.py"
+# An action skill (skill.json "type": "action") has this file instead of a
+# server and skill.md: the system runs it as soon as Chat picks the skill, with
+# no worker, and speaks what it prints.
+SKILL_ACTION_FILE = "action.py"
+ACTION_TIMEOUT_SECONDS = 30
 SKILL_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 # A service folder holds these files; its folder name is the service name.
 SERVICE_MANIFEST_FILE = "service.json"
@@ -54,6 +59,9 @@ class SkillDefinition:
     # What the worker reads as the request (skill.json "worker_request"):
     # "thai" the user's own words, "english" the translation, or "both".
     worker_request: str = "thai"
+    # "worker": the worker calls the skill's tools. "action": action.py runs
+    # straight away.
+    type: str = "worker"
 
     @property
     def instructions(self) -> str:
@@ -235,10 +243,17 @@ def scan_skills(root: Path = SKILL_DIR) -> dict[str, SkillDefinition]:
         try:
             if not SKILL_ID_PATTERN.match(skill_id):
                 raise ValueError("ชื่อโฟลเดอร์ต้องเป็น a-z, 0-9 หรือ _ และขึ้นต้นด้วยตัวอักษร")
-            for required in (SKILL_SERVER_FILE, SKILL_INSTRUCTION_FILE):
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            skill_type = data.get("type", "worker") if isinstance(data, dict) else "worker"
+            if skill_type not in ("worker", "action"):
+                raise ValueError("type ต้องเป็น worker หรือ action")
+            required_files = (
+                (SKILL_ACTION_FILE,) if skill_type == "action"
+                else (SKILL_SERVER_FILE, SKILL_INSTRUCTION_FILE)
+            )
+            for required in required_files:
                 if not (directory / required).is_file():
                     raise ValueError(f"ไม่มีไฟล์ {required}")
-            data = json.loads(manifest.read_text(encoding="utf-8"))
             description = data.get("description") if isinstance(data, dict) else None
             if not isinstance(description, str) or not description.strip():
                 raise ValueError(f"{SKILL_MANIFEST_FILE} ต้องมี description")
@@ -262,6 +277,7 @@ def scan_skills(root: Path = SKILL_DIR) -> dict[str, SkillDefinition]:
             code_version=code_version,
             uses=tuple(uses),
             worker_request=worker_request,
+            type=skill_type,
         )
     return definitions
 
@@ -382,10 +398,8 @@ class SkillRegistry:
             raise ValueError("Unknown skill IDs: " + ", ".join(unknown))
         return [self.definitions[item] for item in skill_ids]
 
-    async def _start_skill(self, skill_id: str) -> SkillRuntime:
-        """Start the skill's services first, then the skill, telling it where
-        each service is (for example CHROMIUM_URL)."""
-        definition = self.definitions[skill_id]
+    async def _service_addresses(self, definition: SkillDefinition) -> dict[str, str]:
+        """Start the services the skill uses; their addresses, such as CHROMIUM_URL."""
         addresses: dict[str, str] = {}
         if definition.uses:
             found = scan_services()
@@ -398,6 +412,41 @@ class SkillRegistry:
                 await service.start(self.user_env)
                 self.service_ports[name] = service.port
                 addresses[f"{name.upper()}_URL"] = f"http://127.0.0.1:{service.port}"
+        return addresses
+
+    async def run_action(self, skill_id: str) -> str:
+        """Run an action skill's action.py; what it prints is the spoken answer."""
+        definition = self.definitions[skill_id]
+        environment = {**os.environ, **self.user_env, **await self._service_addresses(definition)}
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            str(definition.directory / SKILL_ACTION_FILE),
+            cwd=str(definition.directory),
+            env=environment,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(), ACTION_TIMEOUT_SECONDS
+            )
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            process.kill()
+            await process.wait()
+            raise
+        if process.returncode != 0:
+            detail = stderr.decode("utf-8", errors="replace").strip().splitlines()
+            raise RuntimeError(f"Action {skill_id} failed: {detail[-1] if detail else process.returncode}")
+        lines = stdout.decode("utf-8", errors="replace").strip().splitlines()
+        if not lines:
+            raise RuntimeError(f"Action {skill_id} printed no answer")
+        return lines[-1].strip()
+
+    async def _start_skill(self, skill_id: str) -> SkillRuntime:
+        """Start the skill's services first, then the skill, telling it where
+        each service is (for example CHROMIUM_URL)."""
+        addresses = await self._service_addresses(self.definitions[skill_id])
         runtime = self.runtimes[skill_id]
         await runtime.start({**self.user_env, **addresses})
         return runtime
