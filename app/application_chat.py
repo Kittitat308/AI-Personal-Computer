@@ -212,11 +212,18 @@ class ChatMixin:
         await self.controller.registry.refresh()
         catalog = self.controller.registry.catalog()
         if self.skills_dialog is not None:
-            self.skills_dialog.refresh([
-                {"id": skill_id, "description": catalog[skill_id],
-                 "enabled": self._skill_enabled(skill_id), **skill_sources(skill_id)}
-                for skill_id in sorted(catalog)
-            ], status)
+            data = {
+                "active": [
+                    {"id": skill_id, "description": catalog[skill_id],
+                     "enabled": self._skill_enabled(skill_id)}
+                    for skill_id in sorted(catalog)
+                ],
+            }
+            for source in ("saved", "default"):
+                versions = skill_versions(source)
+                data[source] = [{"id": skill_id, "description": versions[skill_id]}
+                                for skill_id in sorted(versions)]
+            self.skills_dialog.refresh(data, status)
 
     def _save_skill(self, skill_id: str) -> None:
         try:

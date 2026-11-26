@@ -324,12 +324,10 @@ def save_skill(skill_id: str) -> None:
     _copy(SKILL_DIR / skill_id, SAVED_SKILL_DIR / skill_id)
 
 
-def skill_sources(skill_id: str) -> dict[str, bool]:
-    """Which versions the skill can be restored from."""
-    return {
-        "saved": (SAVED_SKILL_DIR / skill_id).is_dir(),
-        "default": (DEFAULT_SKILL_DIR / skill_id).is_dir(),
-    }
+def skill_versions(source: str) -> dict[str, str]:
+    """The skills kept in "saved" or "default", with their descriptions."""
+    root = {"saved": SAVED_SKILL_DIR, "default": DEFAULT_SKILL_DIR}[source]
+    return {skill_id: item.description for skill_id, item in scan_skills(root).items()} if root.is_dir() else {}
 
 
 class SkillRegistry:

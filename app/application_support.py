@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from app.database import Database
 from core.config import DEFAULT_SKILL_DIR
-from core.skill_registry import save_skill, skill_sources
+from core.skill_registry import save_skill, skill_versions
 from app.face import FaceService
 from app.gui_controller import GUIController
 from app.hardware import HardwareManager
@@ -50,7 +50,7 @@ __all__ = [
     "Database",
     "DEFAULT_SKILL_DIR",
     "save_skill",
-    "skill_sources",
+    "skill_versions",
     "FaceService",
     "GUIController",
     "HardwareManager",
