@@ -8,9 +8,11 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtWidgets import QMessageBox
 
 from app.database import Database
 from core.config import DEFAULT_SKILL_DIR
+from core.skill_registry import save_skill, skill_sources
 from app.face import FaceService
 from app.gui_controller import GUIController
 from app.hardware import HardwareManager
@@ -44,8 +46,11 @@ __all__ = [
     "QObject",
     "QTimer",
     "Signal",
+    "QMessageBox",
     "Database",
     "DEFAULT_SKILL_DIR",
+    "save_skill",
+    "skill_sources",
     "FaceService",
     "GUIController",
     "HardwareManager",

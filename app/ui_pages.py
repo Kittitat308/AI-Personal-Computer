@@ -412,64 +412,133 @@ class ChatPage(QWidget):
 
 
 class SkillsDialog(QDialog):
-    """The user's own on/off switch for every skill on this computer."""
+    """Skill list on the left; the chosen skill's switch, save and restore on
+    the right. Every action is the app's to carry out; refresh() shows the
+    result."""
 
     toggled = Signal(str, bool)
+    save_requested = Signal(str)
+    restore_requested = Signal(str, str)  # skill ID, "saved" or "default"
 
-    def __init__(self, skills: list[tuple[str, str, bool]], parent=None):
-        """``skills`` holds (skill ID, description, enabled) for each skill."""
+    def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("popup")
         self.setModal(True)
-        self.setMinimumSize(620, 520)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 26, 30, 24)
+        self.setMinimumSize(760, 520)
+        self._skills: list[dict] = []
+        self._current: str | None = None
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        side = QFrame()
+        side.setFixedWidth(230)
+        side.setObjectName("skillSide")
+        side.setStyleSheet("QFrame#skillSide { background:#e8eef6; border-right:1px solid #c9d8e8; }")
+        side_layout = QVBoxLayout(side)
+        side_layout.setContentsMargins(14, 20, 14, 14)
         heading = QLabel("จัดการ Skill")
         heading.setObjectName("pageTitle")
-        heading.setStyleSheet("color:#10243a;")
-        note = QLabel("เปิดเฉพาะ Skill ที่ต้องการใช้ ระบบจะเลือกจาก Skill ที่เปิดไว้เท่านั้น")
-        note.setWordWrap(True)
-        note.setObjectName("muted")
-        layout.addWidget(heading)
-        layout.addWidget(note)
-        layout.addSpacing(8)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        rows = QWidget()
-        # The popup is light; the app's dark scroll-area colours must not show.
-        scroll.viewport().setStyleSheet("background:#f7f9fc;")
-        rows.setStyleSheet("background:#f7f9fc;")
-        rows_layout = QVBoxLayout(rows)
-        rows_layout.setContentsMargins(0, 0, 8, 0)
-        rows_layout.setSpacing(12)
-        for skill_id, description, enabled in skills:
-            row = QHBoxLayout()
-            text = QVBoxLayout()
-            text.setSpacing(2)
-            name = QLabel(skill_id)
-            name.setStyleSheet("color:#10243a;font-weight:700;")
-            detail = QLabel(description)
-            detail.setWordWrap(True)
-            detail.setStyleSheet("color:#4d6480;font-size:13px;")
-            text.addWidget(name)
-            text.addWidget(detail)
-            toggle = ToggleSwitch()
-            toggle.setChecked(enabled)
-            toggle.toggled.connect(
-                lambda value, item=skill_id: self.toggled.emit(item, value)
-            )
-            row.addLayout(text, 1)
-            row.addWidget(toggle, alignment=Qt.AlignVCenter)
-            rows_layout.addLayout(row)
-        rows_layout.addStretch()
-        scroll.setWidget(rows)
-        layout.addWidget(scroll, 1)
+        heading.setStyleSheet("color:#10243a;border:none;")
+        side_layout.addWidget(heading)
+        self.skill_list = QListWidget()
+        self.skill_list.setStyleSheet(
+            "QListWidget { background:transparent; border:none; color:#10243a; font-size:14px; }"
+            "QListWidget::item { padding:9px 10px; border-radius:8px; }"
+            "QListWidget::item:selected { background:#1677e6; color:white; }"
+            "QListWidget::item:hover:!selected { background:#d7e3f1; }"
+        )
+        self.skill_list.setFocusPolicy(Qt.NoFocus)
+        self.skill_list.currentRowChanged.connect(self._show_row)
+        side_layout.addWidget(self.skill_list, 1)
+        outer.addWidget(side)
+
+        panel = QVBoxLayout()
+        panel.setContentsMargins(28, 24, 28, 22)
+        title_row = QHBoxLayout()
+        self.name_label = QLabel()
+        self.name_label.setStyleSheet("color:#10243a;font-size:20px;font-weight:700;")
+        self.enabled_switch = ToggleSwitch()
+        self.enabled_switch.toggled.connect(
+            lambda value: self._current and self.toggled.emit(self._current, value)
+        )
+        self.enabled_label = QLabel()
+        self.enabled_label.setStyleSheet("color:#4d6480;")
+        title_row.addWidget(self.name_label, 1)
+        title_row.addWidget(self.enabled_label)
+        title_row.addWidget(self.enabled_switch)
+        panel.addLayout(title_row)
+        self.description_label = QLabel()
+        self.description_label.setWordWrap(True)
+        self.description_label.setStyleSheet("color:#4d6480;font-size:13px;")
+        panel.addWidget(self.description_label)
+        panel.addSpacing(18)
+        versions = QLabel("ฉบับของ Skill")
+        versions.setStyleSheet("color:#10243a;font-weight:700;")
+        panel.addWidget(versions)
+        hint = QLabel(
+            "บันทึกเมื่อ Skill ทำงานได้ดี ถ้าภายหลังถูกแก้แล้วแย่ลง "
+            "คืนค่าเป็นฉบับที่บันทึกไว้ได้"
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#4d6480;font-size:13px;")
+        panel.addWidget(hint)
+        panel.addSpacing(8)
+        buttons = QHBoxLayout()
+        self.save_button = QPushButton("บันทึก")
+        self.save_button.setObjectName("primary")
+        self.save_button.clicked.connect(lambda: self._current and self.save_requested.emit(self._current))
+        self.restore_saved_button = QPushButton("คืนค่าที่บันทึกไว้")
+        self.restore_saved_button.clicked.connect(
+            lambda: self._current and self.restore_requested.emit(self._current, "saved")
+        )
+        self.restore_default_button = QPushButton("คืนค่าเริ่มต้น")
+        self.restore_default_button.clicked.connect(
+            lambda: self._current and self.restore_requested.emit(self._current, "default")
+        )
+        for button in (self.save_button, self.restore_saved_button, self.restore_default_button):
+            buttons.addWidget(button)
+        buttons.addStretch()
+        panel.addLayout(buttons)
+        self.status_label = QLabel()
+        self.status_label.setStyleSheet("color:#16824a;")
+        panel.addWidget(self.status_label)
+        panel.addStretch()
         close_button = QPushButton("เสร็จสิ้น")
         close_button.setObjectName("primary")
         close_button.clicked.connect(self.accept)
-        layout.addSpacing(10)
-        layout.addWidget(close_button, alignment=Qt.AlignRight)
+        panel.addWidget(close_button, alignment=Qt.AlignRight)
+        outer.addLayout(panel, 1)
+
+    def refresh(self, skills: list[dict], status: str = "") -> None:
+        """Each skill as {"id", "description", "enabled", "saved", "default"}."""
+        current = self._current
+        self._skills = skills
+        self.skill_list.blockSignals(True)
+        self.skill_list.clear()
+        for skill in skills:
+            self.skill_list.addItem(("● " if skill["enabled"] else "○ ") + skill["id"])
+        self.skill_list.blockSignals(False)
+        ids = [skill["id"] for skill in skills]
+        self.skill_list.setCurrentRow(ids.index(current) if current in ids else 0)
+        self._show_row(self.skill_list.currentRow())
+        self.status_label.setText(status)
+
+    def _show_row(self, row: int) -> None:
+        if not 0 <= row < len(self._skills):
+            return
+        skill = self._skills[row]
+        self._current = skill["id"]
+        self.name_label.setText(skill["id"])
+        self.description_label.setText(skill["description"])
+        self.enabled_switch.blockSignals(True)
+        self.enabled_switch.setChecked(skill["enabled"])
+        self.enabled_switch.blockSignals(False)
+        self.enabled_label.setText("เปิดใช้งาน" if skill["enabled"] else "ปิดอยู่")
+        self.restore_saved_button.setEnabled(skill["saved"])
+        self.restore_saved_button.setToolTip("" if skill["saved"] else "ยังไม่เคยบันทึก Skill นี้")
+        self.restore_default_button.setVisible(skill["default"])
+        self.status_label.clear()
 
 
 class MainWindow(QMainWindow):

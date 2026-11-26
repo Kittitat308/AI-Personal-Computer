@@ -5,7 +5,6 @@ import re
 import shutil
 import socket
 import sys
-import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,7 +16,7 @@ from mcp.client.streamable_http import streamable_http_client
 from core.config import (
     USER_DATA_ROOT,
     DEFAULT_SKILL_DIR,
-    REMOVED_SKILL_DIR,
+    SAVED_SKILL_DIR,
     SERVICE_DIR,
     SKILL_DIR,
     SKILL_INSTRUCTION_FILE,
@@ -289,44 +288,48 @@ def scan_skills(root: Path = SKILL_DIR) -> dict[str, SkillDefinition]:
     return definitions
 
 
-def _set_aside(skill_id: str) -> Path | None:
-    """Keep a copy of a skill in REMOVED_SKILL_DIR, then empty its folder."""
-    target = SKILL_DIR / skill_id
-    if not target.is_dir():
-        return None
-    kept = REMOVED_SKILL_DIR / f"{skill_id}-{time.strftime('%Y%m%d-%H%M%S')}"
-    shutil.copytree(target, kept, ignore=shutil.ignore_patterns("__pycache__"))
+def _clear(skill_id: str) -> None:
     # A running skill keeps its folder open as its working directory, so on
     # Windows only the folder's contents can be removed, not the folder itself.
+    shutil.rmtree(SKILL_DIR / skill_id, ignore_errors=True)
+
+
+def _copy(source: Path, target: Path) -> None:
     shutil.rmtree(target, ignore_errors=True)
-    return kept
+    shutil.copytree(
+        source, target, ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True,
+    )
 
 
-def remove_skill(skill_id: str) -> Path:
-    """Take a skill out of use; its last version stays in REMOVED_SKILL_DIR."""
-    if not SKILL_ID_PATTERN.match(skill_id):
+def remove_skill(skill_id: str) -> None:
+    """Delete a skill for good (a developer command)."""
+    if not SKILL_ID_PATTERN.match(skill_id) or not (SKILL_DIR / skill_id).is_dir():
         raise ValueError(f"ไม่มี Skill ชื่อ {skill_id}")
-    kept = _set_aside(skill_id)
-    if kept is None:
-        raise ValueError(f"ไม่มี Skill ชื่อ {skill_id}")
-    return kept
+    _clear(skill_id)
 
 
-def restore_default_skill(skill_id: str) -> Path | None:
-    """Replace a skill with the system's original copy.
-
-    The version being replaced, with all its edits, is kept in
-    REMOVED_SKILL_DIR, and its path is returned.
-    """
+def restore_default_skill(skill_id: str) -> None:
+    """Replace a skill with the system's original copy (a developer command;
+    the app uses SkillRegistry.restore_skill)."""
     source = DEFAULT_SKILL_DIR / skill_id
     if not SKILL_ID_PATTERN.match(skill_id) or not source.is_dir():
         raise ValueError(f"ไม่มี Skill เริ่มต้นชื่อ {skill_id}")
-    kept = _set_aside(skill_id)
-    shutil.copytree(
-        source, SKILL_DIR / skill_id,
-        ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True,
-    )
-    return kept
+    _copy(source, SKILL_DIR / skill_id)
+
+
+def save_skill(skill_id: str) -> None:
+    """Keep the skill as it is now as the user's saved version."""
+    if not SKILL_ID_PATTERN.match(skill_id) or not (SKILL_DIR / skill_id).is_dir():
+        raise ValueError(f"ไม่มี Skill ชื่อ {skill_id}")
+    _copy(SKILL_DIR / skill_id, SAVED_SKILL_DIR / skill_id)
+
+
+def skill_sources(skill_id: str) -> dict[str, bool]:
+    """Which versions the skill can be restored from."""
+    return {
+        "saved": (SAVED_SKILL_DIR / skill_id).is_dir(),
+        "default": (DEFAULT_SKILL_DIR / skill_id).is_dir(),
+    }
 
 
 class SkillRegistry:
@@ -336,7 +339,11 @@ class SkillRegistry:
             shutil.copytree(
                 DEFAULT_SKILL_DIR, SKILL_DIR, ignore=shutil.ignore_patterns("__pycache__")
             )
-        REMOVED_SKILL_DIR.mkdir(exist_ok=True)
+        # The saved versions start as the system's own skills.
+        if not SAVED_SKILL_DIR.exists():
+            shutil.copytree(
+                DEFAULT_SKILL_DIR, SAVED_SKILL_DIR, ignore=shutil.ignore_patterns("__pycache__")
+            )
         self.definitions = scan_skills()
         self.runtimes = {key: SkillRuntime(value) for key, value in self.definitions.items()}
         # Started only when a skill that uses them starts.
@@ -495,22 +502,29 @@ class SkillRegistry:
             result = await session.call_tool(tool.name, arguments)
             return result.model_dump(mode="json", exclude_none=True)
 
-    async def install_skill(self, skill_id: str, source: Path) -> Path | None:
-        """Put a finished draft into use, replacing the skill of that name.
+    async def install_skill(self, skill_id: str, source: Path) -> None:
+        """Put a version of a skill into use, replacing the live one.
 
         The skill's server is stopped first (Windows will not empty a folder a
         running server works in); the next use starts it with the new code.
-        The replaced version is kept in REMOVED_SKILL_DIR; its path is returned.
+        To keep the replaced version, the user saves it first.
         """
         runtime = self.runtimes.pop(skill_id, None)
         if runtime is not None:
             await runtime.close()
-        kept = _set_aside(skill_id)
+        _clear(skill_id)
         shutil.copytree(
             source, SKILL_DIR / skill_id,
             ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True,
         )
-        return kept
+
+    async def restore_skill(self, skill_id: str, source: str) -> None:
+        """Put back the user's saved version ("saved") or the system's own
+        ("default")."""
+        directory = {"saved": SAVED_SKILL_DIR, "default": DEFAULT_SKILL_DIR}[source] / skill_id
+        if not SKILL_ID_PATTERN.match(skill_id) or not directory.is_dir():
+            raise ValueError(f"ไม่มี Skill {skill_id} ให้คืนค่า")
+        await self.install_skill(skill_id, directory)
 
     async def close(self) -> None:
         # Skills first, so none is left using a service that has stopped.

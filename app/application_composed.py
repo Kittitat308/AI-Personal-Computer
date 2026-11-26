@@ -36,6 +36,7 @@ class DesktopApplication(
         # The signed-in user's own skill choices; a skill with none is on when
         # it is one of the system's own skills.
         self.skill_choices: dict[str, bool] = {}
+        self.skills_dialog: SkillsDialog | None = None
         self.controller.skill_enabled = self._skill_enabled
         self.stt = GUISTTService()
         self.stt_ready = False

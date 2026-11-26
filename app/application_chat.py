@@ -199,13 +199,52 @@ class ChatMixin:
     def open_skills(self) -> None:
         if not self.state.logged_in:
             return
+        self.skills_dialog = SkillsDialog(self.window)
+        self.skills_dialog.toggled.connect(self._on_skill_toggled)
+        self.skills_dialog.save_requested.connect(self._save_skill)
+        self.skills_dialog.restore_requested.connect(self._restore_skill)
+        asyncio.create_task(self._refresh_skills_dialog())
+        # open(), not exec(): restoring runs on the event loop while it is shown.
+        self.skills_dialog.open()
+
+    async def _refresh_skills_dialog(self, status: str = "") -> None:
+        # Skills added or changed since the last request show up too.
+        await self.controller.registry.refresh()
         catalog = self.controller.registry.catalog()
-        dialog = SkillsDialog(
-            [(skill_id, catalog[skill_id], self._skill_enabled(skill_id)) for skill_id in sorted(catalog)],
-            self.window,
+        if self.skills_dialog is not None:
+            self.skills_dialog.refresh([
+                {"id": skill_id, "description": catalog[skill_id],
+                 "enabled": self._skill_enabled(skill_id), **skill_sources(skill_id)}
+                for skill_id in sorted(catalog)
+            ], status)
+
+    def _save_skill(self, skill_id: str) -> None:
+        try:
+            save_skill(skill_id)
+        except (ValueError, OSError) as error:
+            self._show_error(f"บันทึก Skill ไม่สำเร็จ: {error}")
+            return
+        asyncio.create_task(self._refresh_skills_dialog(f"บันทึก {skill_id} แล้ว"))
+
+    def _restore_skill(self, skill_id: str, source: str) -> None:
+        name = "ฉบับที่บันทึกไว้" if source == "saved" else "ฉบับเริ่มต้นของระบบ"
+        answer = QMessageBox.question(
+            self.skills_dialog,
+            "คืนค่า Skill",
+            f"คืนค่า {skill_id} เป็น{name}? ฉบับที่ใช้อยู่ตอนนี้จะหายไป ถ้ายังไม่ได้บันทึก",
         )
-        dialog.toggled.connect(self._on_skill_toggled)
-        dialog.exec()
+        if answer == QMessageBox.Yes:
+            asyncio.create_task(self._restore_skill_async(skill_id, source, name))
+
+    async def _restore_skill_async(self, skill_id: str, source: str, name: str) -> None:
+        try:
+            # Waits for a running request, so no task uses the skill as it is replaced.
+            async with self.controller.task_lock:
+                await self.controller.registry.restore_skill(skill_id, source)
+        except (ValueError, OSError) as error:
+            self._show_error(f"คืนค่า Skill ไม่สำเร็จ: {error}")
+            return
+        await self._refresh_skills_dialog(f"คืนค่า {skill_id} เป็น{name}แล้ว")
 
     def _on_skill_toggled(self, skill_id: str, enabled: bool) -> None:
         user_id = self.state.current_user_id

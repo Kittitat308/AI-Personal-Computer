@@ -13,9 +13,9 @@ SERVICE_DIR = PROJECT_ROOT / "services"
 # Untouched copies of the system's own skills. The skills in SKILL_DIR may be
 # edited, so these are what a skill is restored from.
 DEFAULT_SKILL_DIR = PROJECT_ROOT / "default_skills"
-# Skills taken out of use or replaced by a restore, one dated copy each, so
-# nothing a user or Claude changed is lost.
-REMOVED_SKILL_DIR = PROJECT_ROOT / "removed_skills"
+# The version of each skill the user chose to keep, shared by every user.
+# It starts as a copy of the system's own skills; the user saves over it.
+SAVED_SKILL_DIR = PROJECT_ROOT / "saved_skills"
 MODEL_DIR = PROJECT_ROOT / "models"
 # One folder per signed-in user for their tokens and browser profile.
 USER_DATA_ROOT = PROJECT_ROOT / "data" / "users"

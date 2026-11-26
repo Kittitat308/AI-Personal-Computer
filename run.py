@@ -14,14 +14,11 @@ def run_skill_command(message: str) -> None:
     command, _, skill_id = message.partition(" ")
     try:
         if command == "/restore":
-            kept = restore_default_skill(skill_id.strip())
-            print(f"คืน Skill {skill_id.strip()} เป็นค่าเริ่มต้นแล้ว")
+            restore_default_skill(skill_id.strip())
+            print(f"คืน Skill {skill_id.strip()} เป็นค่าเริ่มต้นแล้ว\n")
         else:
-            kept = remove_skill(skill_id.strip())
-            print(f"ลบ Skill {skill_id.strip()} แล้ว")
-        if kept is not None:
-            print(f"เก็บฉบับเดิมไว้ที่ {kept}")
-        print()
+            remove_skill(skill_id.strip())
+            print(f"ลบ Skill {skill_id.strip()} แล้ว\n")
     except (ValueError, OSError) as error:
         print(f"ไม่สำเร็จ: {error}\n")
 
@@ -83,7 +80,7 @@ async def main() -> None:
             print("กด Enter เพื่อเริ่มพูด และกด Enter อีกครั้งเพื่อหยุด (หรือพิมพ์ข้อความแทนการพูด)")
         print("พูดหรือพิมพ์ 'ปิดระบบ' หรือพิมพ์ 'c' แล้วกด Enter เพื่อปิดระบบทั้งหมด")
         print("พิมพ์ '/restore <ชื่อ skill>' เพื่อคืน skill เป็นค่าเริ่มต้น")
-        print("พิมพ์ '/remove <ชื่อ skill>' เพื่อลบ skill (เก็บสำเนาไว้ใน removed_skills/)\n")
+        print("พิมพ์ '/remove <ชื่อ skill>' เพื่อลบ skill ถาวร\n")
 
         while True:
             try:

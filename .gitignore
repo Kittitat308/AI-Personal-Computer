@@ -16,4 +16,4 @@ models/*.gguf
 data/*
 !data/.gitkeep
 bin/
-removed_skills/
+saved_skills/
