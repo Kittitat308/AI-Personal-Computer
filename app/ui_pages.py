@@ -411,6 +411,62 @@ class ChatPage(QWidget):
             self.set_mic_enabled(enabled)
 
 
+SKILLS_DIALOG_STYLE = """
+QDialog#skillsDialog { background: #06111f; }
+QFrame#skillSide { background: #040c17; border: none; border-right: 1px solid #12263d; }
+QLabel#skillBrand { color: #f2f7ff; font-size: 20px; font-weight: 700; }
+QLabel#skillBrandHint { color: #6f86a2; font-size: 12px; }
+QPushButton#skillNav {
+    background: transparent; color: #9bb0c8; border: none; border-radius: 10px;
+    padding: 11px 12px; text-align: left; font-size: 14px;
+}
+QPushButton#skillNav:hover { background: #0b1b2e; color: #e3edf9; }
+QPushButton#skillNav:checked { background: #0f2a47; color: #ffffff; font-weight: 600; }
+QLabel#skillNavCount {
+    background: #13263b; color: #9bb0c8; border-radius: 9px;
+    padding: 1px 8px; font-size: 12px; font-weight: 600;
+}
+QLabel#skillTitle { color: #f2f7ff; font-size: 22px; font-weight: 700; }
+QLabel#skillSubtitle { color: #7f95b0; font-size: 13px; }
+QFrame#skillCard { background: #0a1829; border: 1px solid #16304d; border-radius: 14px; }
+QFrame#skillCard:hover { border-color: #24508a; }
+QLabel#skillName { color: #f2f7ff; font-size: 15px; font-weight: 600; }
+QLabel#skillDescription { color: #8fa4bd; font-size: 13px; }
+QLabel#chipOn {
+    background: #0f3326; color: #45d98d; border-radius: 9px;
+    padding: 2px 9px; font-size: 11px; font-weight: 600;
+}
+QLabel#chipOff {
+    background: #16273a; color: #7f95b0; border-radius: 9px;
+    padding: 2px 9px; font-size: 11px; font-weight: 600;
+}
+QPushButton#skillGhost {
+    background: transparent; color: #cfe0f4; border: 1px solid #24405f;
+    border-radius: 10px; padding: 7px 14px; font-size: 13px;
+}
+QPushButton#skillGhost:hover { background: #10243b; border-color: #3a7bd5; color: #ffffff; }
+QPushButton#skillPrimary {
+    background: #1f7cf0; color: #ffffff; border: 1px solid #3d92ff;
+    border-radius: 10px; padding: 7px 16px; font-size: 13px; font-weight: 600;
+}
+QPushButton#skillPrimary:hover { background: #1868cc; }
+QPushButton#skillClose {
+    background: #13263b; color: #e3edf9; border: 1px solid #24405f;
+    border-radius: 10px; padding: 9px 22px; font-size: 14px;
+}
+QPushButton#skillClose:hover { background: #1a3350; border-color: #3a7bd5; }
+QFrame#skillDivider { background: #12263d; border: none; }
+QLabel#skillStatus { color: #45d98d; font-size: 13px; }
+QLabel#skillEmpty { color: #6f86a2; font-size: 14px; }
+QScrollArea, QWidget#skillViewport, QWidget#skillRows { background: transparent; border: none; }
+QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
+QScrollBar::handle:vertical { background: #1f3955; border-radius: 4px; min-height: 36px; }
+QScrollBar::handle:vertical:hover { background: #2c5480; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+"""
+
+
 class SkillsDialog(QDialog):
     """Three lists picked in the sidebar: the skills in use (switch, save),
     the saved versions and the system's own (each can be put back in use).
@@ -421,101 +477,132 @@ class SkillsDialog(QDialog):
     restore_requested = Signal(str, str)  # skill ID, "saved" or "default"
 
     SECTIONS = [
-        ("active", "Skill ที่ใช้งานอยู่",
-         "Skill ที่ระบบใช้ตอนนี้ เปิดเฉพาะตัวที่ต้องการ และกดบันทึกเมื่อ Skill ทำงานได้ดี"),
-        ("saved", "Skill ที่บันทึกไว้",
+        ("active", "layers", "ใช้งานอยู่", "Skill ที่ใช้งานอยู่",
+         "Skill ที่ระบบใช้ตอนนี้ เปิดเฉพาะตัวที่ต้องการ และบันทึกไว้เมื่อทำงานได้ดี"),
+        ("saved", "bookmark", "ที่บันทึกไว้", "Skill ที่บันทึกไว้",
          "ฉบับที่บันทึกไว้ ถ้า Skill ที่ใช้งานอยู่ถูกแก้แล้วแย่ลง นำฉบับนี้กลับมาใช้ได้"),
-        ("default", "Skill เริ่มต้น",
-         "ฉบับเริ่มต้นของระบบ นำกลับมาใช้แทน Skill ที่ใช้งานอยู่ได้"),
+        ("default", "restore", "เริ่มต้น", "Skill เริ่มต้น",
+         "ฉบับดั้งเดิมของระบบ นำกลับมาใช้แทน Skill ที่ใช้งานอยู่ได้ทุกเมื่อ"),
     ]
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("popup")
+        self.setObjectName("skillsDialog")
+        self.setWindowTitle("จัดการ Skill")
         self.setModal(True)
-        self.setMinimumSize(820, 560)
-        self._data: dict[str, list[dict]] = {key: [] for key, _, _ in self.SECTIONS}
+        self.setMinimumSize(900, 600)
+        self.setStyleSheet(SKILLS_DIALOG_STYLE)
+        self._data: dict[str, list[dict]] = {key: [] for key, *_ in self.SECTIONS}
+        self._section = 0
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
         side = QFrame()
         side.setObjectName("skillSide")
-        side.setFixedWidth(230)
-        side.setStyleSheet("QFrame#skillSide { background:#e8eef6; border-right:1px solid #c9d8e8; }")
+        side.setFixedWidth(232)
         side_layout = QVBoxLayout(side)
-        side_layout.setContentsMargins(14, 20, 14, 14)
-        heading = QLabel("จัดการ Skill")
-        heading.setObjectName("pageTitle")
-        heading.setStyleSheet("color:#10243a;")
-        side_layout.addWidget(heading)
-        self.section_list = QListWidget()
-        self.section_list.setFocusPolicy(Qt.NoFocus)
-        self.section_list.setStyleSheet(
-            "QListWidget { background:transparent; border:none; color:#10243a; font-size:14px; }"
-            "QListWidget::item { padding:10px 10px; border-radius:8px; }"
-            "QListWidget::item:selected { background:#1677e6; color:white; }"
-            "QListWidget::item:hover:!selected { background:#d7e3f1; }"
-        )
-        for _, label, _ in self.SECTIONS:
-            self.section_list.addItem(label)
-        self.section_list.currentRowChanged.connect(lambda _row: self._render())
-        side_layout.addWidget(self.section_list, 1)
+        side_layout.setContentsMargins(16, 24, 16, 20)
+        side_layout.setSpacing(4)
+        brand = QLabel("จัดการ Skill")
+        brand.setObjectName("skillBrand")
+        brand_hint = QLabel("ความสามารถของผู้ช่วย")
+        brand_hint.setObjectName("skillBrandHint")
+        side_layout.addWidget(brand)
+        side_layout.addWidget(brand_hint)
+        side_layout.addSpacing(22)
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        self.nav_counts: list[QLabel] = []
+        for index, (_, icon, label, _, _) in enumerate(self.SECTIONS):
+            button = QPushButton(f"  {label}")
+            button.setObjectName("skillNav")
+            button.setCheckable(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setIcon(make_icon(icon, 18, "#9bb0c8"))
+            button.setIconSize(QSize(18, 18))
+            button.clicked.connect(lambda _c=False, row=index: self._select(row))
+            count = QLabel("0", button)
+            count.setObjectName("skillNavCount")
+            count.setFixedHeight(20)
+            count.setAlignment(Qt.AlignCenter)
+            row_layout = QHBoxLayout(button)
+            row_layout.setContentsMargins(0, 0, 12, 0)
+            row_layout.addStretch()
+            row_layout.addWidget(count, alignment=Qt.AlignVCenter)
+            self.nav_group.addButton(button, index)
+            self.nav_counts.append(count)
+            side_layout.addWidget(button)
+        side_layout.addStretch()
         outer.addWidget(side)
 
-        panel = QVBoxLayout()
-        panel.setContentsMargins(28, 24, 28, 22)
+        main = QVBoxLayout()
+        main.setContentsMargins(32, 28, 32, 22)
+        main.setSpacing(0)
         self.title_label = QLabel()
-        self.title_label.setStyleSheet("color:#10243a;font-size:20px;font-weight:700;")
-        self.hint_label = QLabel()
-        self.hint_label.setWordWrap(True)
-        self.hint_label.setStyleSheet("color:#4d6480;font-size:13px;")
-        panel.addWidget(self.title_label)
-        panel.addWidget(self.hint_label)
-        panel.addSpacing(8)
+        self.title_label.setObjectName("skillTitle")
+        self.subtitle_label = QLabel()
+        self.subtitle_label.setObjectName("skillSubtitle")
+        self.subtitle_label.setWordWrap(True)
+        main.addWidget(self.title_label)
+        main.addSpacing(4)
+        main.addWidget(self.subtitle_label)
+        main.addSpacing(20)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        # The popup is light; the app's dark scroll-area colours must not show.
-        scroll.verticalScrollBar().setStyleSheet(
-            "QScrollBar:vertical { background:#e8eef6; width:10px; border:none; }"
-            "QScrollBar::handle:vertical { background:#9eb2c8; border-radius:5px; min-height:30px; }"
-            "QScrollBar::add-line, QScrollBar::sub-line { height:0; }"
-        )
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.viewport().setObjectName("skillViewport")
-        scroll.viewport().setStyleSheet("QWidget#skillViewport { background:#f7f9fc; }")
         rows = QWidget()
-        # Named, so the light background does not cascade onto the buttons.
         rows.setObjectName("skillRows")
-        rows.setStyleSheet("QWidget#skillRows, QWidget#skillRow { background:#f7f9fc; }")
         self.rows_layout = QVBoxLayout(rows)
-        self.rows_layout.setContentsMargins(0, 0, 8, 0)
-        self.rows_layout.setSpacing(14)
+        self.rows_layout.setContentsMargins(0, 0, 10, 0)
+        self.rows_layout.setSpacing(10)
         scroll.setWidget(rows)
-        panel.addWidget(scroll, 1)
+        main.addWidget(scroll, 1)
+
+        main.addSpacing(16)
+        divider = QFrame()
+        divider.setObjectName("skillDivider")
+        divider.setFixedHeight(1)
+        main.addWidget(divider)
+        main.addSpacing(14)
+        footer = QHBoxLayout()
         self.status_label = QLabel()
-        self.status_label.setStyleSheet("color:#16824a;")
-        panel.addWidget(self.status_label)
-        close_button = QPushButton("เสร็จสิ้น")
-        close_button.setObjectName("primary")
+        self.status_label.setObjectName("skillStatus")
+        close_button = QPushButton("ปิด")
+        close_button.setObjectName("skillClose")
+        close_button.setCursor(Qt.PointingHandCursor)
         close_button.clicked.connect(self.accept)
-        panel.addWidget(close_button, alignment=Qt.AlignRight)
-        outer.addLayout(panel, 1)
-        self.section_list.setCurrentRow(0)
+        footer.addWidget(self.status_label, 1)
+        footer.addWidget(close_button)
+        main.addLayout(footer)
+        outer.addLayout(main, 1)
+        self._select(0)
 
     def refresh(self, data: dict[str, list[dict]], status: str = "") -> None:
         """data["active"]: {"id", "description", "enabled"} per skill;
         data["saved"] and data["default"]: {"id", "description"}."""
         self._data = data
+        for (key, *_), count in zip(self.SECTIONS, self.nav_counts):
+            count.setText(str(len(data.get(key, []))))
         self._render()
-        self.status_label.setText(status)
+        self.status_label.setText(f"✓  {status}" if status else "")
+
+    def _select(self, row: int) -> None:
+        self._section = row
+        self.nav_group.button(row).setChecked(True)
+        for index, (_, icon, *_rest) in enumerate(self.SECTIONS):
+            color = "#ffffff" if index == row else "#9bb0c8"
+            self.nav_group.button(index).setIcon(make_icon(icon, 18, color))
+        self.status_label.clear()
+        self._render()
 
     def _render(self) -> None:
-        row = max(self.section_list.currentRow(), 0)
-        key, label, hint = self.SECTIONS[row]
-        self.title_label.setText(label)
-        self.hint_label.setText(hint)
-        self.status_label.clear()
+        key, _, _, title, subtitle = self.SECTIONS[self._section]
+        self.title_label.setText(title)
+        self.subtitle_label.setText(subtitle)
         # Hidden at once; deleteLater only removes them on a later event.
         for index in range(self.rows_layout.count()):
             widget = self.rows_layout.itemAt(index).widget()
@@ -524,41 +611,78 @@ class SkillsDialog(QDialog):
         clear_layout(self.rows_layout)
         skills = self._data.get(key, [])
         if not skills:
-            empty = QLabel("ไม่มี Skill")
-            empty.setStyleSheet("color:#4d6480;")
+            empty = QLabel("ยังไม่มี Skill ในหมวดนี้")
+            empty.setObjectName("skillEmpty")
+            empty.setAlignment(Qt.AlignCenter)
+            empty.setMinimumHeight(160)
             self.rows_layout.addWidget(empty)
         for skill in skills:
-            line = QHBoxLayout()
-            text = QVBoxLayout()
-            text.setSpacing(2)
-            name = QLabel(skill["id"])
-            name.setStyleSheet("color:#10243a;font-weight:700;")
-            detail = QLabel(skill["description"])
-            detail.setWordWrap(True)
-            detail.setStyleSheet("color:#4d6480;font-size:13px;")
-            text.addWidget(name)
-            text.addWidget(detail)
-            line.addLayout(text, 1)
-            if key == "active":
-                save = QPushButton("บันทึก")
-                save.clicked.connect(lambda _c=False, item=skill["id"]: self.save_requested.emit(item))
-                switch = ToggleSwitch()
-                switch.setChecked(skill["enabled"])
-                switch.toggled.connect(lambda value, item=skill["id"]: self.toggled.emit(item, value))
-                line.addWidget(save, alignment=Qt.AlignVCenter)
-                line.addWidget(switch, alignment=Qt.AlignVCenter)
-            else:
-                use = QPushButton("นำมาใช้")
-                use.setObjectName("primary")
-                use.clicked.connect(
-                    lambda _c=False, item=skill["id"], source=key: self.restore_requested.emit(item, source)
-                )
-                line.addWidget(use, alignment=Qt.AlignVCenter)
-            holder = QWidget()
-            holder.setObjectName("skillRow")
-            holder.setLayout(line)
-            self.rows_layout.addWidget(holder)
+            self.rows_layout.addWidget(self._card(key, skill))
         self.rows_layout.addStretch()
+
+    def _card(self, key: str, skill: dict) -> QFrame:
+        card = QFrame()
+        card.setObjectName("skillCard")
+        layout = QHBoxLayout(card)
+        layout.setContentsMargins(18, 14, 16, 14)
+        layout.setSpacing(16)
+        text = QVBoxLayout()
+        text.setSpacing(5)
+        heading = QHBoxLayout()
+        heading.setSpacing(8)
+        name = QLabel(skill["id"])
+        name.setObjectName("skillName")
+        heading.addWidget(name)
+        chip = None
+        if key == "active":
+            chip = QLabel()
+            heading.addWidget(chip)
+            self._set_chip(chip, skill["enabled"])
+        heading.addStretch()
+        text.addLayout(heading)
+        description = QLabel(skill["description"])
+        description.setObjectName("skillDescription")
+        description.setWordWrap(True)
+        text.addWidget(description)
+        layout.addLayout(text, 1)
+
+        if key == "active":
+            save = QPushButton(" บันทึก")
+            save.setObjectName("skillGhost")
+            save.setIcon(make_icon("save", 16, "#cfe0f4"))
+            save.setIconSize(QSize(16, 16))
+            save.setCursor(Qt.PointingHandCursor)
+            save.setToolTip("เก็บฉบับนี้ไว้ เพื่อนำกลับมาใช้ภายหลัง")
+            save.clicked.connect(lambda _c=False, item=skill["id"]: self.save_requested.emit(item))
+            switch = ToggleSwitch()
+            switch.setChecked(skill["enabled"])
+            switch.setToolTip("เปิดหรือปิด Skill นี้สำหรับคุณ")
+            switch.toggled.connect(
+                lambda value, item=skill["id"], label=chip: (
+                    self._set_chip(label, value), self.toggled.emit(item, value)
+                )
+            )
+            layout.addWidget(save, alignment=Qt.AlignVCenter)
+            layout.addWidget(switch, alignment=Qt.AlignVCenter)
+        else:
+            use = QPushButton(" นำมาใช้")
+            use.setObjectName("skillPrimary")
+            use.setIcon(make_icon("restore", 16, "#ffffff"))
+            use.setIconSize(QSize(16, 16))
+            use.setCursor(Qt.PointingHandCursor)
+            use.setToolTip("แทนที่ Skill ที่ใช้งานอยู่ด้วยฉบับนี้")
+            use.clicked.connect(
+                lambda _c=False, item=skill["id"], source=key: self.restore_requested.emit(item, source)
+            )
+            layout.addWidget(use, alignment=Qt.AlignVCenter)
+        return card
+
+    @staticmethod
+    def _set_chip(chip: QLabel, enabled: bool) -> None:
+        chip.setText("เปิดอยู่" if enabled else "ปิดอยู่")
+        chip.setObjectName("chipOn" if enabled else "chipOff")
+        chip.style().unpolish(chip)
+        chip.style().polish(chip)
 
 
 class MainWindow(QMainWindow):

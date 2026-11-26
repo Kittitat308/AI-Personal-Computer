@@ -230,6 +230,29 @@ def make_icon(kind: str, size: int = 28, color: str = "#eef7ff") -> QIcon:
     elif kind == "check":
         painter.drawLine(QPointF(4 * scale, 15 * scale), QPointF(11 * scale, 22 * scale))
         painter.drawLine(QPointF(11 * scale, 22 * scale), QPointF(24 * scale, 6 * scale))
+    elif kind == "layers":
+        for top in (4, 11):
+            painter.drawPolygon([
+                QPointF(14 * scale, top * scale), QPointF(25 * scale, (top + 6) * scale),
+                QPointF(14 * scale, (top + 12) * scale), QPointF(3 * scale, (top + 6) * scale),
+            ])
+    elif kind == "bookmark":
+        painter.drawPolygon([
+            QPointF(7 * scale, 4 * scale), QPointF(21 * scale, 4 * scale),
+            QPointF(21 * scale, 25 * scale), QPointF(14 * scale, 19 * scale),
+            QPointF(7 * scale, 25 * scale),
+        ])
+    elif kind == "restore":
+        painter.drawArc(QRectF(4 * scale, 4 * scale, 20 * scale, 20 * scale), 120 * 16, 280 * 16)
+        painter.drawLine(QPointF(5 * scale, 4 * scale), QPointF(5 * scale, 10 * scale))
+        painter.drawLine(QPointF(5 * scale, 10 * scale), QPointF(11 * scale, 10 * scale))
+    elif kind == "save":
+        painter.drawLine(QPointF(14 * scale, 4 * scale), QPointF(14 * scale, 17 * scale))
+        painter.drawLine(QPointF(9 * scale, 12 * scale), QPointF(14 * scale, 17 * scale))
+        painter.drawLine(QPointF(19 * scale, 12 * scale), QPointF(14 * scale, 17 * scale))
+        painter.drawLine(QPointF(5 * scale, 19 * scale), QPointF(5 * scale, 24 * scale))
+        painter.drawLine(QPointF(5 * scale, 24 * scale), QPointF(23 * scale, 24 * scale))
+        painter.drawLine(QPointF(23 * scale, 24 * scale), QPointF(23 * scale, 19 * scale))
     painter.end()
     return QIcon(pixmap)
 
