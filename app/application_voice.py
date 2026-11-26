@@ -285,6 +285,9 @@ class VoiceDeviceMixin:
         user_id = self.state.current_user_id
         if user_id is None:
             return
+        if key == "claude":
+            await self._set_claude_enabled(user_id, enabled)
+            return
         if not enabled:
             if key == "camera":
                 self.preview_timer.stop()
@@ -367,6 +370,20 @@ class VoiceDeviceMixin:
         if error_message:
             self._show_error(error_message)
 
+    async def _set_claude_enabled(self, user_id: int, enabled: bool) -> None:
+        # Looked for again, so a Claude CLI installed since sign-in is found.
+        self.state.claude_available = shutil.which("claude") is not None
+        if enabled and not self.state.claude_available:
+            self.state.claude_enabled = False
+            self._refresh_settings()
+            self._show_error("ไม่พบ Claude CLI ในเครื่อง กรุณาติดตั้งและเข้าสู่ระบบ Claude ก่อน")
+            return
+        self.state.claude_enabled = enabled
+        if not enabled:
+            self.window.chat.hide_report_button()
+        await asyncio.to_thread(self.database.update_device_setting, user_id, "claude", enabled)
+        self._refresh_settings()
+
     def _refresh_settings(self) -> None:
         self.window.chat.update_device(
             "camera", self.state.camera_available, self.state.camera_enabled,
@@ -376,6 +393,9 @@ class VoiceDeviceMixin:
         )
         self.window.chat.update_device(
             "tts", self.state.speaker_available, self.state.tts_enabled,
+        )
+        self.window.chat.update_device(
+            "claude", self.state.claude_available, self.state.claude_enabled,
         )
 
     def _show_error(self, message: str) -> None:

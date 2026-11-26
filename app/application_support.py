@@ -2,6 +2,7 @@ import asyncio
 import hmac
 import json
 import secrets
+import shutil
 import time
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from app.ui import (
     MainWindow,
     NoticeDialog,
     OtpDialog,
+    SkillsDialog,
     numpy_to_pixmap,
 )
 from app.recovery_email import RecoveryEmailSender
@@ -35,6 +37,7 @@ __all__ = [
     "hmac",
     "json",
     "secrets",
+    "shutil",
     "time",
     "Path",
     "np",
@@ -54,6 +57,7 @@ __all__ = [
     "MainWindow",
     "NoticeDialog",
     "OtpDialog",
+    "SkillsDialog",
     "numpy_to_pixmap",
     "RecoveryEmailSender",
     "ManualRecorder",

@@ -20,6 +20,7 @@ class ChatPage(QWidget):
     manual_mic_requested = Signal(bool)
     stop_requested = Signal()
     report_requested = Signal()
+    skills_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -50,6 +51,7 @@ class ChatPage(QWidget):
             ("camera", "camera", "กล้อง"),
             ("microphone", "microphone", "ไมโครโฟน"),
             ("tts", "speaker", "เสียง"),
+            ("claude", "settings", "Claude CLI"),
         ):
             card = QFrame()
             card.setObjectName("deviceCard")
@@ -102,6 +104,11 @@ class ChatPage(QWidget):
         mode_buttons.addWidget(self.normal_mode_button)
         mode_layout.addLayout(mode_buttons)
         sidebar_layout.addWidget(mode_card)
+        self.skills_button = QPushButton("  จัดการ Skill")
+        self.skills_button.setIcon(make_icon("settings", 22))
+        self.skills_button.setIconSize(QSize(22, 22))
+        self.skills_button.clicked.connect(self.skills_requested)
+        sidebar_layout.addWidget(self.skills_button)
         sidebar_layout.addStretch()
         self.profile_button = ProfileButton("ผู้ใช้")
         self.profile_button.clicked.connect(
@@ -404,55 +411,47 @@ class ChatPage(QWidget):
             self.set_mic_enabled(enabled)
 
 
-class SkillsPage(QWidget):
+class SkillsDialog(QDialog):
     """The user's own on/off switch for every skill on this computer."""
 
-    back_requested = Signal()
     toggled = Signal(str, bool)
 
-    def __init__(self):
-        super().__init__()
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 8, 8, 12)
-        top = QFrame()
-        top.setObjectName("topBar")
-        top_layout = QHBoxLayout(top)
-        back = QPushButton("‹")
-        back.clicked.connect(self.back_requested)
-        title = QLabel("Skill")
-        title.setObjectName("pageTitle")
-        top_layout.addWidget(back)
-        top_layout.addWidget(title)
-        top_layout.addStretch()
-        outer.addWidget(top)
+    def __init__(self, skills: list[tuple[str, str, bool]], parent=None):
+        """``skills`` holds (skill ID, description, enabled) for each skill."""
+        super().__init__(parent)
+        self.setObjectName("popup")
+        self.setModal(True)
+        self.setMinimumSize(620, 520)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(30, 26, 30, 24)
+        heading = QLabel("จัดการ Skill")
+        heading.setObjectName("pageTitle")
+        heading.setStyleSheet("color:#10243a;")
         note = QLabel("เปิดเฉพาะ Skill ที่ต้องการใช้ ระบบจะเลือกจาก Skill ที่เปิดไว้เท่านั้น")
+        note.setWordWrap(True)
         note.setObjectName("muted")
-        outer.addWidget(note)
+        layout.addWidget(heading)
+        layout.addWidget(note)
+        layout.addSpacing(8)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setObjectName("panel")
-        self.list_widget = QWidget()
-        self.list_layout = QVBoxLayout(self.list_widget)
-        self.list_layout.setContentsMargins(20, 16, 20, 16)
-        self.list_layout.setSpacing(10)
-        self.list_layout.addStretch()
-        scroll.setWidget(self.list_widget)
-        outer.addWidget(scroll, 1)
-
-    def set_skills(self, skills: list[tuple[str, str, bool]]) -> None:
-        """(skill ID, description, enabled) for each skill."""
-        clear_layout(self.list_layout)
+        scroll.setFrameShape(QFrame.NoFrame)
+        rows = QWidget()
+        # The popup is light; the app's dark scroll-area colours must not show.
+        scroll.viewport().setStyleSheet("background:#f7f9fc;")
+        rows.setStyleSheet("background:#f7f9fc;")
+        rows_layout = QVBoxLayout(rows)
+        rows_layout.setContentsMargins(0, 0, 8, 0)
+        rows_layout.setSpacing(12)
         for skill_id, description, enabled in skills:
-            card = QFrame()
-            card.setObjectName("deviceCard")
-            row = QHBoxLayout(card)
-            row.setContentsMargins(16, 12, 14, 12)
+            row = QHBoxLayout()
             text = QVBoxLayout()
+            text.setSpacing(2)
             name = QLabel(skill_id)
-            name.setStyleSheet("font-weight:600;")
+            name.setStyleSheet("color:#10243a;font-weight:700;")
             detail = QLabel(description)
             detail.setWordWrap(True)
-            detail.setStyleSheet("color:#9db0c9;font-size:13px;")
+            detail.setStyleSheet("color:#4d6480;font-size:13px;")
             text.addWidget(name)
             text.addWidget(detail)
             toggle = ToggleSwitch()
@@ -461,9 +460,16 @@ class SkillsPage(QWidget):
                 lambda value, item=skill_id: self.toggled.emit(item, value)
             )
             row.addLayout(text, 1)
-            row.addWidget(toggle)
-            self.list_layout.addWidget(card)
-        self.list_layout.addStretch()
+            row.addWidget(toggle, alignment=Qt.AlignVCenter)
+            rows_layout.addLayout(row)
+        rows_layout.addStretch()
+        scroll.setWidget(rows)
+        layout.addWidget(scroll, 1)
+        close_button = QPushButton("เสร็จสิ้น")
+        close_button.setObjectName("primary")
+        close_button.clicked.connect(self.accept)
+        layout.addSpacing(10)
+        layout.addWidget(close_button, alignment=Qt.AlignRight)
 
 
 class MainWindow(QMainWindow):
@@ -478,10 +484,9 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.login = LoginPage()
         self.chat = ChatPage()
-        self.skills = SkillsPage()
         self.stack.addWidget(self.login)
         self.stack.addWidget(self.chat)
-        self.stack.addWidget(self.skills)
+
         self.setCentralWidget(self.stack)
 
     def show_login(self) -> None:
@@ -490,16 +495,12 @@ class MainWindow(QMainWindow):
     def show_chat(self) -> None:
         self.stack.setCurrentWidget(self.chat)
 
-    def show_skills(self) -> None:
-        self.stack.setCurrentWidget(self.skills)
-
     def show_profile_menu(self, anchor, callbacks: dict[str, Callable]) -> None:
         menu = QMenu(self)
         for text, key, icon_kind in (
             ("แก้ไขชื่อผู้ใช้", "rename", "user"),
             ("จัดการใบหน้า", "face", "face"),
             ("เปลี่ยนรหัสผ่าน", "password", "lock"),
-            ("Skill", "skills", "settings"),
             ("ออกจากระบบ", "logout", "logout"),
         ):
             if key == "logout":

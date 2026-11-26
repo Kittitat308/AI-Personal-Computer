@@ -24,6 +24,7 @@ class DeviceSettings:
     microphone_enabled: bool
     camera_enabled: bool
     tts_enabled: bool
+    claude_enabled: bool = False
 
 
 USERNAME_PATTERN = re.compile(r"^[a-z][a-z0-9]{0,31}$")
@@ -39,6 +40,7 @@ DEVICE_SETTING_COLUMNS = {
     "microphone": "microphone_enabled",
     "camera": "camera_enabled",
     "tts": "tts_enabled",
+    "claude": "claude_enabled",
 }
 
 
@@ -150,6 +152,15 @@ class Database:
                 DROP TABLE IF EXISTS ai_api_keys_old;
                 """
             )
+            device_columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(device_settings)").fetchall()
+            }
+            if "claude_enabled" not in device_columns:
+                connection.execute(
+                    "ALTER TABLE device_settings ADD COLUMN claude_enabled INTEGER NOT NULL "
+                    "DEFAULT 0 CHECK (claude_enabled IN (0, 1))"
+                )
 
     @staticmethod
     def _enforce_linux_username_rules(connection: sqlite3.Connection) -> None:
@@ -275,7 +286,8 @@ class Database:
             )
             row = connection.execute(
                 """
-                SELECT user_id, microphone_enabled, camera_enabled, tts_enabled
+                SELECT user_id, microphone_enabled, camera_enabled, tts_enabled,
+                       claude_enabled
                 FROM device_settings
                 WHERE user_id = ?
                 """,
@@ -288,6 +300,7 @@ class Database:
             microphone_enabled=bool(row["microphone_enabled"]),
             camera_enabled=bool(row["camera_enabled"]),
             tts_enabled=bool(row["tts_enabled"]),
+            claude_enabled=bool(row["claude_enabled"]),
         )
 
     def update_device_setting(self, user_id: int, device: str, enabled: bool) -> None:

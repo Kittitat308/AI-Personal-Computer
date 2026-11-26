@@ -24,6 +24,8 @@ class ChatMixin:
                 self.state.voice_mode = "normal"
                 self.window.chat.set_voice_mode("normal")
                 self.login_timer.stop()
+                self.state.claude_available = shutil.which("claude") is not None
+                self.state.claude_enabled = settings.claude_enabled and self.state.claude_available
 
                 if settings.camera_enabled and self.state.camera_available:
                     await asyncio.to_thread(self.face.open_camera)
@@ -176,7 +178,12 @@ class ChatMixin:
         self.last_turn = turn
 
         def show(_future=None) -> None:
-            if self.last_turn is turn and not (synthesized and synthesized.cancelled()):
+            # Only Claude acts on a report, so without it there is no button.
+            if (
+                self.state.claude_enabled
+                and self.last_turn is turn
+                and not (synthesized and synthesized.cancelled())
+            ):
                 self.window.chat.show_report_button()
 
         if synthesized is None:
@@ -193,11 +200,12 @@ class ChatMixin:
         if not self.state.logged_in:
             return
         catalog = self.controller.registry.catalog()
-        self.window.skills.set_skills([
-            (skill_id, catalog[skill_id], self._skill_enabled(skill_id))
-            for skill_id in sorted(catalog)
-        ])
-        self.window.show_skills()
+        dialog = SkillsDialog(
+            [(skill_id, catalog[skill_id], self._skill_enabled(skill_id)) for skill_id in sorted(catalog)],
+            self.window,
+        )
+        dialog.toggled.connect(self._on_skill_toggled)
+        dialog.exec()
 
     def _on_skill_toggled(self, skill_id: str, enabled: bool) -> None:
         user_id = self.state.current_user_id
@@ -258,7 +266,6 @@ class ChatMixin:
                 "rename": self.rename_user,
                 "face": self.manage_face,
                 "password": self.change_password,
-                "skills": self.open_skills,
                 "logout": self.logout,
             },
         )

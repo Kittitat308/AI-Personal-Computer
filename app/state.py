@@ -12,6 +12,9 @@ class RuntimeState:
     microphone_enabled: bool = False
     speaker_available: bool = False
     tts_enabled: bool = False
+    # Claude CLI fixes skills from the report button.
+    claude_available: bool = False
+    claude_enabled: bool = False
     assistant_busy: bool = False
     voice_mode: str = "normal"
 
@@ -29,3 +32,4 @@ class RuntimeState:
         self.current_username = ""
         self.current_nickname = ""
         self.assistant_busy = False
+        self.claude_enabled = False

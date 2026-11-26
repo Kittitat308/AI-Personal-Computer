@@ -113,5 +113,4 @@ class DesktopApplication(
         self.window.chat.manual_mic_requested.connect(self._on_manual_mic_requested)
         self.window.chat.stop_requested.connect(self.stop_current_operation)
         self.window.chat.report_requested.connect(self.report_last_turn)
-        self.window.skills.back_requested.connect(self.window.show_chat)
-        self.window.skills.toggled.connect(self._on_skill_toggled)
+        self.window.chat.skills_requested.connect(self.open_skills)
