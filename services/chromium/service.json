@@ -1,0 +1,4 @@
+{
+  "description": "One Chromium browser, from Playwright, that every skill using it shares: one window, one profile, one login per website.",
+  "version": "1.0"
+}

@@ -7,13 +7,6 @@ class VoiceDeviceMixin:
             return
         asyncio.create_task(self._set_voice_mode(mode))
 
-    def _return_to_chat(self) -> None:
-        self.window.show_chat()
-        if self.state.voice_mode != "normal":
-            asyncio.create_task(self._set_voice_mode("normal"))
-        else:
-            self.window.chat.set_voice_mode("normal")
-
     async def _set_voice_mode(self, mode: str) -> None:
         if self.manual_recorder.recording:
             await asyncio.to_thread(self.manual_recorder.stop)

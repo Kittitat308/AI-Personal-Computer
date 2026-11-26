@@ -9,39 +9,19 @@ from app.ui_dialogs import (
 )
 
 
-from providers.catalog import PROVIDERS, provider_available
-
-
-def _label_for(choices, value: str) -> str:
-    return next((label for label, key in choices if key == value), value)
-
-
 class ChatPage(QWidget):
-    message_submitted = Signal(str, object)
-    folder_requested = Signal()
-    folder_cleared = Signal()
+    message_submitted = Signal(str)
     profile_requested = Signal(object)
     toggle_requested = Signal(str, bool)
     voice_mode_changed = Signal(str)
     manual_mic_requested = Signal(bool)
     stop_requested = Signal()
-    attachment_requested = Signal(str)
-    permission_mode_changed = Signal(str)
-    ai_provider_changed = Signal(str)
-    model_effort_changed = Signal(str)
-    model_changed = Signal(str)
 
     def __init__(self):
         super().__init__()
         self._busy = False
-        self._model_locked = False
-        self._folder_path: str | None = None
-        self._provider: str | None = None
-        self._ai_settings = None
         self._manual_recording = False
         self._voice_mode = "normal"
-        self._permission_mode = "ask"
-        self._input_attachments: dict[str, AttachmentTile] = {}
         outer = QVBoxLayout(self)
         outer.setContentsMargins(8, 8, 8, 12)
         top = QFrame()
@@ -142,49 +122,6 @@ class ChatPage(QWidget):
         composer_layout = QVBoxLayout(composer)
         composer_layout.setContentsMargins(12, 10, 12, 10)
         composer_layout.setSpacing(8)
-        self.attachment_scroll = QScrollArea()
-        self.attachment_scroll.setWidgetResizable(True)
-        self.attachment_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.attachment_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.attachment_scroll.setFixedHeight(74)
-        self.attachment_scroll.setVisible(False)
-        self.attachment_container = QWidget()
-        self.attachment_layout = QHBoxLayout(self.attachment_container)
-        self.attachment_layout.setContentsMargins(0, 0, 0, 0)
-        self.attachment_layout.setSpacing(8)
-        self.attachment_layout.addStretch()
-        self.attachment_scroll.setWidget(self.attachment_container)
-        folder_row = QHBoxLayout()
-        folder_row.setSpacing(10)
-        self.folder_button = QPushButton("\u00a0\u00a0เลือกโฟลเดอร์")
-        self.folder_button.setIcon(make_icon("folder", 24))
-        self.folder_button.setIconSize(QSize(24, 24))
-        self.folder_button.setMinimumWidth(176)
-        self.folder_button.clicked.connect(self.folder_requested)
-        # Enabled once an AI that works with files is loaded.
-        self.folder_button.setEnabled(False)
-        self.permission_mode_button = PermissionModeButton("ขออนุมัติ")
-        self.permission_mode_button.setToolTip(
-            "เลือกรูปแบบการอนุมัติคำสั่งของ Admin และการแก้ไขไฟล์หรือรันคำสั่งของ Worker"
-        )
-        self.permission_mode_button.clicked.connect(
-            self._show_permission_mode_menu
-        )
-        self.ai_provider_button = PillMenuButton("เลือก AI")
-        self.ai_provider_button.setToolTip("เลือก AI ที่ใช้กับ Chat และ Worker")
-        self.ai_provider_button.clicked.connect(self._show_provider_menu)
-        self.model_button = PillMenuButton("เลือกโมเดล")
-        self.model_button.setToolTip("เลือกโมเดลและ Effort")
-        self.model_button.clicked.connect(self._show_model_menu)
-        self.model_button.setEnabled(False)
-        self.remove_folder_button = QPushButton()
-        self.remove_folder_button.setObjectName("removeFolder")
-        self.remove_folder_button.setFixedSize(42, 42)
-        self.remove_folder_button.setIcon(make_icon("close", 19, "#ff4d5b"))
-        self.remove_folder_button.setIconSize(QSize(19, 19))
-        self.remove_folder_button.setToolTip("ยกเลิกการอนุญาตโฟลเดอร์")
-        self.remove_folder_button.setVisible(False)
-        self.remove_folder_button.clicked.connect(self.folder_cleared)
         self.input = MessageInput()
         self.input.setPlaceholderText("พิมพ์ข้อความ...")
         self.input.setMinimumHeight(54)
@@ -192,7 +129,6 @@ class ChatPage(QWidget):
         self.input.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.input.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.input.submit_requested.connect(self._submit)
-        self.input.attachments_added.connect(self.add_input_attachments)
         self.input.textChanged.connect(self._update_send_enabled)
         self.mic_button = QPushButton("●")
         self.mic_button.setObjectName("micButton")
@@ -205,15 +141,6 @@ class ChatPage(QWidget):
         self.send_button.setObjectName("primary")
         self.send_button.setEnabled(False)
         self.send_button.clicked.connect(self._primary_action)
-        folder_row.addWidget(self.folder_button)
-        folder_row.addWidget(self.remove_folder_button)
-        folder_row.addWidget(self.permission_mode_button)
-        folder_row.addStretch()
-        model_row = QHBoxLayout()
-        model_row.setSpacing(8)
-        model_row.addWidget(self.ai_provider_button)
-        model_row.addWidget(self.model_button)
-        model_row.addStretch()
         input_grid = QGridLayout()
         input_grid.setHorizontalSpacing(10)
         input_grid.setVerticalSpacing(8)
@@ -221,9 +148,6 @@ class ChatPage(QWidget):
         input_grid.addWidget(self.input, 0, 0)
         input_grid.addWidget(self.mic_button, 0, 1)
         input_grid.addWidget(self.send_button, 0, 2)
-        input_grid.addLayout(model_row, 1, 0)
-        composer_layout.addWidget(self.attachment_scroll)
-        composer_layout.addLayout(folder_row)
         composer_layout.addLayout(input_grid)
         self.activity_status = QLabel("")
         self.activity_status.setAlignment(Qt.AlignRight)
@@ -239,33 +163,6 @@ class ChatPage(QWidget):
         else:
             self._submit()
 
-    def _show_permission_mode_menu(self) -> None:
-        menu = QMenu(self)
-        choices = (
-            ("ขออนุมัติ", "ask"),
-            ("อนุมัติแทนฉัน", "auto"),
-        )
-        for label, mode in choices:
-            action = menu.addAction(label)
-            if mode == self._permission_mode:
-                action.setIcon(make_menu_icon("check", "#43e78f"))
-            else:
-                blank_icon = QPixmap(22, 22)
-                blank_icon.fill(Qt.transparent)
-                action.setIcon(QIcon(blank_icon))
-            action.triggered.connect(
-                lambda _checked=False, selected=mode: self.set_permission_mode(
-                    selected,
-                    emit=True,
-                )
-            )
-        menu.ensurePolished()
-        position = self.permission_mode_button.mapToGlobal(
-            self.permission_mode_button.rect().topLeft()
-        )
-        position.setY(position.y() - menu.sizeHint().height() - 6)
-        menu.exec(position)
-
     def _toggle_manual_mic(self) -> None:
         if not self.mic_button.isEnabled() or self._busy:
             return
@@ -273,49 +170,16 @@ class ChatPage(QWidget):
 
     def _submit(self) -> None:
         text = self.input.toPlainText().strip()
-        attachments = list(self._input_attachments)
-        if text or attachments:
+        if text:
             self.input.clear()
-            self.clear_input_attachments()
-            self.message_submitted.emit(text, attachments)
+            self.message_submitted.emit(text)
 
     def _update_send_enabled(self) -> None:
         if not self._busy:
             self.send_button.setEnabled(
                 self.input.isEnabled()
-                and bool(self.input.toPlainText().strip() or self._input_attachments)
+                and bool(self.input.toPlainText().strip())
             )
-
-    def add_input_attachments(self, paths: list[str]) -> None:
-        for raw_path in paths:
-            path = Path(raw_path).resolve()
-            key = str(path)
-            if not path.is_file() or key in self._input_attachments:
-                continue
-            tile = AttachmentTile(path)
-            tile.removed.connect(self.remove_input_attachment)
-            self._input_attachments[key] = tile
-            self.attachment_layout.insertWidget(
-                self.attachment_layout.count() - 1,
-                tile,
-            )
-        self.attachment_scroll.setVisible(bool(self._input_attachments))
-        self._update_send_enabled()
-
-    def remove_input_attachment(self, path: str) -> None:
-        tile = self._input_attachments.pop(path, None)
-        if tile is not None:
-            tile.deleteLater()
-        self.attachment_scroll.setVisible(bool(self._input_attachments))
-        self._update_send_enabled()
-
-    def clear_input_attachments(self) -> None:
-        tiles = list(self._input_attachments.values())
-        self._input_attachments.clear()
-        for tile in tiles:
-            tile.deleteLater()
-        self.attachment_scroll.setVisible(False)
-        self._update_send_enabled()
 
     def append_transcript(self, text: str) -> None:
         cleaned = text.strip()
@@ -362,37 +226,6 @@ class ChatPage(QWidget):
             row.addWidget(message)
             row.addStretch()
         self.messages_layout.insertLayout(self.messages_layout.count() - 1, row)
-        self.messages_layout.activate()
-        self.messages.adjustSize()
-        self._schedule_scroll_to_bottom(message)
-
-    def add_user_attachments(self, paths: list[Path]) -> None:
-        valid_paths = [path.resolve() for path in paths if path.is_file()]
-        if not valid_paths:
-            return
-
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        row.addStretch()
-        for path in valid_paths:
-            row.addWidget(AttachmentTile(path, removable=False))
-
-        message = QWidget()
-        message_layout = QVBoxLayout(message)
-        message_layout.setContentsMargins(0, 0, 0, 0)
-        message_layout.setSpacing(4)
-        message_layout.addLayout(row)
-        timestamp = QLabel(datetime.now().strftime("%H:%M"))
-        timestamp.setStyleSheet("color:#7890ad;font-size:12px;")
-        message_layout.addWidget(timestamp, alignment=Qt.AlignRight)
-
-        outer_row = QHBoxLayout()
-        outer_row.addStretch()
-        outer_row.addWidget(message)
-        self.messages_layout.insertLayout(
-            self.messages_layout.count() - 1,
-            outer_row,
-        )
         self.messages_layout.activate()
         self.messages.adjustSize()
         self._schedule_scroll_to_bottom(message)
@@ -445,76 +278,6 @@ class ChatPage(QWidget):
 
         QTimer.singleShot(1000, restore)
 
-    @staticmethod
-    def _file_size_text(size: int) -> str:
-        if size < 1024:
-            return f"{size} ไบต์"
-        if size < 1024 * 1024:
-            return f"{size / 1024:.1f} KB"
-        return f"{size / (1024 * 1024):.1f} MB"
-
-    def add_attachment(self, path: Path) -> None:
-        try:
-            size = path.stat().st_size
-        except OSError:
-            return
-
-        row = QHBoxLayout()
-        message = QWidget()
-        message_layout = QVBoxLayout(message)
-        message_layout.setContentsMargins(0, 0, 0, 0)
-        message_layout.setSpacing(4)
-
-        card = AttachmentCard(str(path))
-        card.setObjectName("attachmentCard")
-        card.clicked.connect(self.attachment_requested)
-        card_layout = QHBoxLayout(card)
-        card_layout.setContentsMargins(14, 10, 14, 10)
-        card_layout.setSpacing(10)
-
-        icon = QLabel()
-        icon.setPixmap(make_icon("document", 24, "#eef7ff").pixmap(24, 24))
-        icon.setFixedSize(28, 28)
-        icon.setAlignment(Qt.AlignCenter)
-        icon.setAttribute(Qt.WA_TransparentForMouseEvents)
-
-        details = QVBoxLayout()
-        details.setSpacing(2)
-        display_name = QFontMetrics(self.font()).elidedText(
-            path.name,
-            Qt.ElideMiddle,
-            320,
-        )
-        filename = QLabel(display_name)
-        filename.setStyleSheet("font-weight:600;font-size:14px;")
-        filename.setToolTip(str(path))
-        filename.setAttribute(Qt.WA_TransparentForMouseEvents)
-        metadata = QLabel(self._file_size_text(size))
-        metadata.setObjectName("muted")
-        metadata.setStyleSheet("color:#9db0c9;font-size:13px;")
-        metadata.setAttribute(Qt.WA_TransparentForMouseEvents)
-        details.addWidget(filename)
-        details.addWidget(metadata)
-
-        text_width = max(
-            QFontMetrics(filename.font()).horizontalAdvance(display_name),
-            QFontMetrics(metadata.font()).horizontalAdvance(metadata.text()),
-        )
-        card.setFixedWidth(max(230, min(430, 14 + 28 + 10 + text_width + 14)))
-
-        card_layout.addWidget(icon)
-        card_layout.addLayout(details, 1)
-        message_layout.addWidget(card)
-        timestamp = QLabel(datetime.now().strftime("%H:%M"))
-        timestamp.setStyleSheet("color:#7890ad;font-size:12px;")
-        message_layout.addWidget(timestamp, alignment=Qt.AlignLeft)
-        row.addWidget(message)
-        row.addStretch()
-        self.messages_layout.insertLayout(self.messages_layout.count() - 1, row)
-        self.messages_layout.activate()
-        self.messages.adjustSize()
-        self._schedule_scroll_to_bottom(message)
-
     def _schedule_scroll_to_bottom(self, latest: QWidget) -> None:
         def reveal_latest() -> None:
             self.messages_layout.activate()
@@ -532,8 +295,6 @@ class ChatPage(QWidget):
     def set_busy(self, busy: bool, status: str = "AI กำลังประมวลผล") -> None:
         self._busy = busy
         self.input.setEnabled(not busy)
-        self.permission_mode_button.setEnabled(not busy)
-        self._apply_model_controls()
         self.mic_button.setEnabled(
             not busy
             and self._voice_mode == "normal"
@@ -587,152 +348,9 @@ class ChatPage(QWidget):
     def set_nickname(self, nickname: str) -> None:
         self.profile_button.set_nickname(nickname)
 
-    def set_folder(self, path: str | None) -> None:
-        if path:
-            name = Path(path).name or path
-            display_name = QFontMetrics(self.folder_button.font()).elidedText(
-                name, Qt.ElideMiddle, 180
-            )
-            self.folder_button.setText("\u00a0\u00a0" + display_name)
-            self.remove_folder_button.setVisible(True)
-        else:
-            self.folder_button.setText("\u00a0\u00a0เลือกโฟลเดอร์")
-            self.remove_folder_button.setVisible(False)
-        self._folder_path = path
-        self._apply_model_controls()
-
-    def set_permission_mode(self, mode: str, emit: bool = False) -> None:
-        if mode not in {"ask", "auto"}:
-            raise ValueError("Unsupported permission mode")
-        changed = mode != self._permission_mode
-        self._permission_mode = mode
-        label = "ขออนุมัติ" if mode == "ask" else "อนุมัติแทนฉัน"
-        self.permission_mode_button.set_label(label)
-        if emit and changed:
-            self.permission_mode_changed.emit(mode)
-
-    @staticmethod
-    def _choice_icon(selected: bool) -> QIcon:
-        if selected:
-            return make_menu_icon("check", "#43e78f")
-        blank = QPixmap(22, 22)
-        blank.fill(Qt.transparent)
-        return QIcon(blank)
-
-    @staticmethod
-    def _popup_above(button: QWidget, menu: QMenu) -> None:
-        menu.ensurePolished()
-        position = button.mapToGlobal(button.rect().topLeft())
-        position.setY(position.y() - menu.sizeHint().height() - 6)
-        menu.exec(position)
-
-    def _show_provider_menu(self) -> None:
-        menu = QMenu(self)
-        for provider, info in PROVIDERS.items():
-            if not provider_available(provider):
-                continue
-            action = menu.addAction(info.label)
-            action.setIcon(self._choice_icon(provider == self._provider))
-            action.triggered.connect(
-                lambda _checked=False, selected=provider: self._choose_provider(
-                    selected
-                )
-            )
-        self._popup_above(self.ai_provider_button, menu)
-
-    def _choose_provider(self, provider: str) -> None:
-        if provider != self._provider:
-            self.ai_provider_changed.emit(provider)
-
-    def _show_model_menu(self) -> None:
-        settings = self._ai_settings
-        if settings is None or not self._model_choices():
-            return
-        info = PROVIDERS[self._provider]
-        current = getattr(settings, f"{info.name}_model")
-        menu = QMenu(self)
-        for label, value in info.models:
-            action = menu.addAction(label)
-            action.setIcon(self._choice_icon(value == current))
-            action.triggered.connect(
-                lambda _checked=False, selected=value, now=current: (
-                    self.model_changed.emit(selected) if selected != now else None
-                )
-            )
-        if info.efforts:
-            menu.addSeparator()
-            effort = _label_for(info.efforts, settings.model_effort)
-            effort_menu = menu.addMenu(f"Effort · {effort}")
-            effort_menu.setIcon(self._choice_icon(False))
-            for label, value in info.efforts:
-                action = effort_menu.addAction(label)
-                action.setIcon(self._choice_icon(value == settings.model_effort))
-                action.triggered.connect(
-                    lambda _checked=False, selected=value, now=settings.model_effort: (
-                        self.model_effort_changed.emit(selected)
-                        if selected != now
-                        else None
-                    )
-                )
-        self._popup_above(self.model_button, menu)
-
-    def _model_choices(self) -> tuple:
-        info = PROVIDERS.get(self._provider or "")
-        return info.models if info else ()
-
-    def set_model_locked(self, locked: bool) -> None:
-        self._model_locked = locked
-        self._apply_model_controls()
-
-    def _apply_model_controls(self) -> None:
-        changeable = not self._busy and not self._model_locked
-        self.ai_provider_button.setEnabled(changeable)
-        self.model_button.setEnabled(changeable and bool(self._model_choices()))
-        # Only a provider with file tools can work in a selected folder.
-        info = PROVIDERS.get(self._provider or "")
-        works_with_files = info is not None and info.claude_skills
-        self.folder_button.setEnabled(changeable and works_with_files)
-        self.remove_folder_button.setEnabled(not self._busy)
-        self.folder_button.setToolTip(
-            (self._folder_path or "")
-            if works_with_files
-            else "ใช้ได้เฉพาะเมื่อเลือก AI เป็น Claude"
-        )
-
-    def _refresh_model_buttons(self) -> None:
-        provider = self._provider
-        settings = self._ai_settings
-        info = PROVIDERS.get(provider or "")
-        self.ai_provider_button.set_label(info.label if info else "เลือก AI")
-        if info is None or settings is None:
-            label = "เลือกโมเดล"
-        else:
-            label = _label_for(info.models, getattr(settings, f"{info.name}_model"))
-            if info.efforts:
-                label += f" · {_label_for(info.efforts, settings.model_effort)}"
-
-        self.model_button.set_label(label)
-        self._apply_model_controls()
-
-    def set_ai_unselected(self) -> None:
-        # Shown when the saved model could not be loaded: nothing is selected
-        # until the user picks one.
-        self._provider = None
-        self._refresh_model_buttons()
-
-    def set_ai_provider(self, provider: str) -> None:
-        self._provider = provider
-        self._refresh_model_buttons()
-
-    def set_ai_models(self, settings, selected_provider: str) -> None:
-        self._ai_settings = settings
-        self._provider = selected_provider
-        self._refresh_model_buttons()
-
     def clear_messages(self, keep_input: bool = False) -> None:
         if not keep_input:
             self.input.clear()
-            self.clear_input_attachments()
         while self.messages_layout.count() > 1:
             item = self.messages_layout.takeAt(0)
             child_layout = item.layout()
@@ -757,54 +375,6 @@ class ChatPage(QWidget):
             self.set_mic_enabled(enabled)
 
 
-class SettingsPage(QWidget):
-    back_requested = Signal()
-    saved = Signal(dict)
-
-    def __init__(self):
-        super().__init__()
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 8, 8, 80)
-        top = QFrame()
-        top.setObjectName("topBar")
-        top_layout = QHBoxLayout(top)
-        back = QPushButton("‹")
-        back.clicked.connect(self.back_requested)
-        title = QLabel("ตั้งค่า")
-        title.setObjectName("pageTitle")
-        top_layout.addWidget(back)
-        top_layout.addWidget(title)
-        top_layout.addStretch()
-        outer.addWidget(top)
-        form = QFrame()
-        form.setObjectName("card")
-        form_layout = QVBoxLayout(form)
-        form_layout.setContentsMargins(28, 24, 28, 24)
-        form_layout.setSpacing(10)
-
-        self.gemini_api_key = QLineEdit()
-        self.gemini_api_key.setEchoMode(QLineEdit.Password)
-        form_layout.addWidget(QLabel("Gemini API key"))
-        form_layout.addWidget(self.gemini_api_key)
-        save = QPushButton("บันทึก")
-        save.setObjectName("primary")
-        save.clicked.connect(self._save)
-        form_layout.addSpacing(8)
-        form_layout.addWidget(save, alignment=Qt.AlignRight)
-        outer.addWidget(form)
-        outer.addStretch()
-
-    def load_values(self, values: dict) -> None:
-        self.gemini_api_key.setText(values.get("gemini_api_key", ""))
-
-    def _save(self) -> None:
-        self.saved.emit(
-            {
-                "gemini_api_key": self.gemini_api_key.text().strip(),
-            }
-        )
-
-
 class MainWindow(QMainWindow):
     close_requested = Signal()
 
@@ -817,10 +387,8 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.login = LoginPage()
         self.chat = ChatPage()
-        self.settings = SettingsPage()
         self.stack.addWidget(self.login)
         self.stack.addWidget(self.chat)
-        self.stack.addWidget(self.settings)
         self.setCentralWidget(self.stack)
 
     def show_login(self) -> None:
@@ -829,16 +397,12 @@ class MainWindow(QMainWindow):
     def show_chat(self) -> None:
         self.stack.setCurrentWidget(self.chat)
 
-    def show_settings(self) -> None:
-        self.stack.setCurrentWidget(self.settings)
-
     def show_profile_menu(self, anchor, callbacks: dict[str, Callable]) -> None:
         menu = QMenu(self)
         for text, key, icon_kind in (
             ("แก้ไขชื่อผู้ใช้", "rename", "user"),
             ("จัดการใบหน้า", "face", "face"),
             ("เปลี่ยนรหัสผ่าน", "password", "lock"),
-            ("ตั้งค่า", "settings", "settings"),
             ("ออกจากระบบ", "logout", "logout"),
         ):
             if key == "logout":

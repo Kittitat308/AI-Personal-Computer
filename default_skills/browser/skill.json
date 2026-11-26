@@ -1,0 +1,7 @@
+{
+  "description": "Opens websites and closes the browser the system controls. Any request to open a website must use this skill only, such as open YouTube, open Gmail, open Facebook, open the calendar, open Google Calendar, open Google.",
+  "uses": [
+    "chromium"
+  ],
+  "worker_request": "both"
+}

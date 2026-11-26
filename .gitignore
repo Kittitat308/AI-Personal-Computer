@@ -15,3 +15,5 @@ speech/tts/model/*.onnx
 models/*.gguf
 data/*
 !data/.gitkeep
+bin/
+removed_skills/

@@ -1,1 +1,2 @@
-"""Core runtime for AI Personal Computer."""
+"""Core orchestration for AI Personal Computer."""
+

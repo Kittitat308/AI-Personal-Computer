@@ -1,11 +1,8 @@
 """Public UI facade kept for backwards-compatible imports."""
 
 from app.ui_common import (
-    AttachmentCard,
-    AttachmentTile,
     FaceCameraPreview,
     MessageInput,
-    PermissionModeButton,
     ProfileButton,
     STYLE,
     ToggleSwitch,
@@ -21,11 +18,9 @@ from app.ui_dialogs import (
     NoticeDialog,
     OtpDialog,
 )
-from app.ui_pages import ChatPage, MainWindow, SettingsPage, numpy_to_pixmap
+from app.ui_pages import ChatPage, MainWindow, numpy_to_pixmap
 
 __all__ = [
-    "AttachmentCard",
-    "AttachmentTile",
     "ChatPage",
     "FaceCameraPreview",
     "FaceScanDialog",
@@ -36,10 +31,8 @@ __all__ = [
     "MessageInput",
     "NoticeDialog",
     "OtpDialog",
-    "PermissionModeButton",
     "ProfileButton",
     "STYLE",
-    "SettingsPage",
     "ToggleSwitch",
     "clear_layout",
     "make_icon",

@@ -9,7 +9,6 @@ import numpy as np
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 
-from providers.catalog import ALL_EFFORTS, DEFAULT_EFFORT, DEFAULT_PROVIDER, PROVIDERS
 
 
 @dataclass(frozen=True)
@@ -27,16 +26,6 @@ class DeviceSettings:
     tts_enabled: bool
 
 
-@dataclass(frozen=True)
-class AISettings:
-    user_id: int
-    provider: str
-    qwen_model: str
-    gemini_model: str
-    claude_model: str
-    model_effort: str
-
-
 USERNAME_PATTERN = re.compile(r"^[a-z][a-z0-9]{0,31}$")
 USERNAME_START_PATTERN = re.compile(r"^[a-z]")
 NICKNAME_PATTERN = re.compile(
@@ -46,13 +35,6 @@ NICKNAME_PATTERN = re.compile(
 )
 PASSWORD_PATTERN = re.compile(r"^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9]{8,}$")
 GMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._%+-]+@gmail\.com$", re.IGNORECASE)
-def _sql_list(values) -> str:
-    return ", ".join(f"'{value}'" for value in values)
-
-
-API_KEY_COLUMNS = {
-    "gemini": "gemini_api_key",
-}
 DEVICE_SETTING_COLUMNS = {
     "microphone": "microphone_enabled",
     "camera": "camera_enabled",
@@ -138,16 +120,8 @@ class Database:
                 "UPDATE users SET nickname = username WHERE TRIM(nickname) = ''"
             )
             self._enforce_linux_username_rules(connection)
-            key_columns = {
-                str(row["name"])
-                for row in connection.execute("PRAGMA table_info(ai_api_keys)").fetchall()
-            }
-            # Earlier layout: one row per (user, provider) with a generic api_key.
-            legacy_keys = "provider" in key_columns
-            if legacy_keys:
-                connection.execute("ALTER TABLE ai_api_keys RENAME TO ai_api_keys_old")
             connection.executescript(
-                f"""
+                """
                 CREATE TABLE IF NOT EXISTS device_settings (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id INTEGER NOT NULL UNIQUE,
@@ -160,38 +134,12 @@ class Database:
                 INSERT OR IGNORE INTO device_settings(user_id)
                 SELECT id FROM users;
 
-                CREATE TABLE IF NOT EXISTS ai_settings (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id INTEGER NOT NULL UNIQUE,
-                    provider TEXT NOT NULL DEFAULT '{DEFAULT_PROVIDER}'
-                        CHECK (provider IN ({_sql_list(PROVIDERS)})),
-                    qwen_model TEXT NOT NULL DEFAULT '{PROVIDERS["qwen"].default_model}',
-                    gemini_model TEXT NOT NULL DEFAULT '{PROVIDERS["gemini"].default_model}',
-                    claude_model TEXT NOT NULL DEFAULT '{PROVIDERS["claude"].default_model}',
-                    model_effort TEXT NOT NULL DEFAULT '{DEFAULT_EFFORT}'
-                        CHECK (model_effort IN ({_sql_list(ALL_EFFORTS)})),
-                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-                );
-
-                INSERT OR IGNORE INTO ai_settings(user_id)
-                SELECT id FROM users;
-
-                CREATE TABLE IF NOT EXISTS ai_api_keys (
-                    user_id INTEGER PRIMARY KEY,
-                    gemini_api_key TEXT NOT NULL DEFAULT '',
-                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-                );
+                -- AI choices and API keys from when other AIs could be picked.
+                DROP TABLE IF EXISTS ai_settings;
+                DROP TABLE IF EXISTS ai_api_keys;
+                DROP TABLE IF EXISTS ai_api_keys_old;
                 """
             )
-            if legacy_keys:
-                connection.execute(
-                    """
-                    INSERT OR IGNORE INTO ai_api_keys(user_id, gemini_api_key)
-                    SELECT user_id, api_key FROM ai_api_keys_old
-                    WHERE provider = 'gemini'
-                    """
-                )
-                connection.execute("DROP TABLE ai_api_keys_old")
 
     @staticmethod
     def _enforce_linux_username_rules(connection: sqlite3.Connection) -> None:
@@ -306,10 +254,6 @@ class Database:
                 "INSERT INTO device_settings(user_id) VALUES (?)",
                 (user_id,),
             )
-            connection.execute(
-                "INSERT INTO ai_settings(user_id) VALUES (?)",
-                (user_id,),
-            )
             self._replace_embeddings(connection, user_id, embeddings or [])
             return User(user_id, username, nickname)
 
@@ -348,93 +292,6 @@ class Database:
             connection.execute(
                 f"UPDATE device_settings SET {column} = ? WHERE user_id = ?",
                 (int(enabled), user_id),
-            )
-
-    def get_ai_settings(self, user_id: int) -> AISettings:
-        with self._lock, self._connection() as connection:
-            connection.execute(
-                "INSERT OR IGNORE INTO ai_settings(user_id) VALUES (?)",
-                (user_id,),
-            )
-            row = connection.execute(
-                """
-                SELECT user_id, provider, qwen_model, gemini_model,
-                       claude_model, model_effort
-                FROM ai_settings
-                WHERE user_id = ?
-                """,
-                (user_id,),
-            ).fetchone()
-        if row is None:
-            raise ValueError("ไม่พบการตั้งค่า AI ของผู้ใช้")
-        return AISettings(
-            user_id=int(row["user_id"]),
-            provider=str(row["provider"]),
-            qwen_model=str(row["qwen_model"]),
-            gemini_model=str(row["gemini_model"]),
-            claude_model=str(row["claude_model"]),
-            model_effort=str(row["model_effort"]),
-        )
-
-    def update_ai_settings(
-        self,
-        user_id: int,
-        *,
-        provider: str,
-        qwen_model: str,
-        gemini_model: str,
-        claude_model: str,
-        model_effort: str,
-    ) -> None:
-        provider = provider.strip().casefold()
-        model_effort = model_effort.strip().casefold()
-        if provider not in PROVIDERS:
-            raise ValueError("AI provider ไม่ถูกต้อง")
-        if model_effort not in ALL_EFFORTS:
-            raise ValueError("Model effort ไม่ถูกต้อง")
-        models = [qwen_model.strip(), gemini_model.strip(), claude_model.strip()]
-        if not all(models):
-            raise ValueError("ชื่อโมเดลต้องไม่ว่าง")
-        with self._lock, self._connection() as connection:
-            connection.execute(
-                "INSERT OR IGNORE INTO ai_settings(user_id) VALUES (?)",
-                (user_id,),
-            )
-            connection.execute(
-                """
-                UPDATE ai_settings
-                SET provider = ?, qwen_model = ?, gemini_model = ?,
-                    claude_model = ?, model_effort = ?
-                WHERE user_id = ?
-                """,
-                (provider, *models, model_effort, user_id),
-            )
-
-    @staticmethod
-    def _api_key_column(provider: str) -> str:
-        column = API_KEY_COLUMNS.get(provider.strip().casefold())
-        if column is None:
-            raise ValueError("AI provider นี้ไม่ใช้ API key")
-        return column
-
-    def get_api_key(self, user_id: int, provider: str) -> str:
-        column = self._api_key_column(provider)
-        with self._lock, self._connection() as connection:
-            row = connection.execute(
-                f"SELECT {column} FROM ai_api_keys WHERE user_id = ?",
-                (user_id,),
-            ).fetchone()
-        return "" if row is None else str(row[column])
-
-    def set_api_key(self, user_id: int, provider: str, api_key: str) -> None:
-        column = self._api_key_column(provider)
-        with self._lock, self._connection() as connection:
-            connection.execute(
-                f"""
-                INSERT INTO ai_api_keys(user_id, {column}) VALUES (?, ?)
-                ON CONFLICT(user_id) DO UPDATE SET {column} = excluded.{column}
-                """,
-                (user_id, api_key.strip()),
             )
 
     def authenticate(self, username: str, password: str) -> User | None:

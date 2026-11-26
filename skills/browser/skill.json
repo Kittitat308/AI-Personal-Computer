@@ -1,9 +1,7 @@
 {
-  "description": "เปิดเว็บไซต์ ค้นหาเว็บผ่านหน้าต่างเบราว์เซอร์ ปิดแท็บเว็บไซต์ ดูเว็บไซต์ที่เปิดอยู่ และปิดเบราว์เซอร์ที่ระบบควบคุม",
-  "free_ports": [
-    "BROWSER_BRIDGE_PORT"
+  "description": "Opens websites and closes the browser the system controls. Any request to open a website must use this skill only, such as open YouTube, open Gmail, open Facebook, open the calendar, open Google Calendar, open Google.",
+  "uses": [
+    "chromium"
   ],
-  "user_env": {
-    "AIPC_BROWSER_DATA_DIR": "{user_dir}/browser_data"
-  }
+  "worker_request": "both"
 }

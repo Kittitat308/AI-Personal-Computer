@@ -22,23 +22,13 @@ class DesktopApplication(
     ChatMixin,
     VoiceDeviceMixin,
 ):
-    ATTACHMENT_SUFFIXES = {".docx", ".pdf", ".pptx", ".xlsx"}
-    INPUT_ATTACHMENT_SUFFIXES = ATTACHMENT_SUFFIXES | {
-        ".png", ".jpg", ".jpeg", ".webp", ".gif",
-        ".txt", ".md", ".csv", ".json", ".py", ".html", ".xml",
-    }
-    MAX_INPUT_ATTACHMENT_SIZE = 25 * 1024 * 1024
-
     def __init__(self, project_root: Path):
         self.project_root = project_root
         self.state = RuntimeState()
         self.database = Database(project_root / "data" / "ai_personal_computer.db")
-        migrate_legacy_api_keys(self.database, project_root)
-        self.attachment_cache = tempfile.TemporaryDirectory(prefix="ai_pc_attachments_")
-        self.attachment_cache_path = Path(self.attachment_cache.name).resolve()
-        self.input_attachment_cache: tempfile.TemporaryDirectory | None = None
         self.face = FaceService(self.database)
         self.controller = GUIController()
+        self.ai_start: asyncio.Task | None = None
         self.stt = GUISTTService()
         self.stt_ready = False
         self.audio_queue = AudioQueue()
@@ -83,7 +73,6 @@ class DesktopApplication(
         self.shutdown_started = False
         self.closed = False
         self.startup_errors: list[str] = []
-        self.ai_model_unselected = False
 
         self.preview_timer = QTimer()
         self.preview_timer.setInterval(80)
@@ -110,19 +99,8 @@ class DesktopApplication(
         self.window.login.register_requested.connect(self.open_registration_without_face)
         self.window.close_requested.connect(self._request_shutdown)
         self.window.chat.message_submitted.connect(self._on_typed_message)
-        self.window.chat.folder_requested.connect(self.select_folder)
-        self.window.chat.folder_cleared.connect(self.clear_folder)
-        self.window.chat.permission_mode_changed.connect(
-            self.controller.set_permission_mode
-        )
-        self.window.chat.ai_provider_changed.connect(self._on_ai_provider_changed)
-        self.window.chat.model_effort_changed.connect(self._on_model_effort_changed)
-        self.window.chat.model_changed.connect(self._on_model_changed)
         self.window.chat.profile_requested.connect(self.open_profile_menu)
         self.window.chat.toggle_requested.connect(self._on_toggle_requested)
         self.window.chat.voice_mode_changed.connect(self._on_voice_mode_changed)
         self.window.chat.manual_mic_requested.connect(self._on_manual_mic_requested)
         self.window.chat.stop_requested.connect(self.stop_current_operation)
-        self.window.chat.attachment_requested.connect(self.save_attachment)
-        self.window.settings.back_requested.connect(self._return_to_chat)
-        self.window.settings.saved.connect(self._save_ai_settings)

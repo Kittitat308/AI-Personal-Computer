@@ -3,6 +3,8 @@ from app.application_support import *
 
 class LifecycleMixin:
     async def start(self) -> None:
+        # The local AI loads while the user signs in; the first message waits for it.
+        self.ai_start = asyncio.create_task(self.controller.start())
         self.startup_errors.extend(await self._prepare_login_services())
         try:
             await asyncio.to_thread(self.hotkeys.start)
@@ -143,16 +145,10 @@ class LifecycleMixin:
             self.tts_ready = False
         except Exception as error:
             errors.append(str(error))
+        if self.ai_start is not None and not self.ai_start.done():
+            self.ai_start.cancel()
         try:
             await self.controller.close()
-        except Exception as error:
-            errors.append(str(error))
-        try:
-            self.attachment_cache.cleanup()
-        except Exception as error:
-            errors.append(str(error))
-        try:
-            self._reset_input_attachment_cache()
         except Exception as error:
             errors.append(str(error))
         self.closed = True

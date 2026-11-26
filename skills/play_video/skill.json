@@ -1,0 +1,6 @@
+{
+  "description": "Open and plays songs, clips, news, movies, cartoons, sports or channels.",
+  "uses": [
+    "chromium"
+  ]
+}

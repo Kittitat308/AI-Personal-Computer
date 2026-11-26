@@ -496,11 +496,8 @@ class AccountMixin:
         self.login_face_count = 0
         self.presence_missing_count = 0
         self.window.chat.clear_messages()
-        self.window.chat.set_folder(None)
         self.window.chat.set_nickname(nickname)
         self.window.chat.set_voice_mode("normal")
-        self.window.chat.set_permission_mode("ask")
-        self.controller.set_permission_mode("ask")
         self.window.show_chat()
         asyncio.create_task(self._enter_chat_session())
 
@@ -526,11 +523,9 @@ class AccountMixin:
             self.login_timer.stop()
             await asyncio.to_thread(self.face.close_camera)
             self.state.logout()
-            self.controller.set_allowed_directory(None)
             self.presence_missing_count = 0
             self.latest_frame = None
             self.window.chat.clear_messages()
-            self.window.chat.set_folder(None)
             self.window.chat.set_nickname("")
             errors.extend(await self._prepare_login_services())
             self._refresh_settings()

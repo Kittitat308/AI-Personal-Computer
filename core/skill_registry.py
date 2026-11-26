@@ -1,74 +1,66 @@
 import asyncio
 import json
 import os
+import re
+import shutil
 import socket
 import sys
-from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass, field
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-import jsonschema
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from core.config import CLAUDE_SKILLS_DIR, PROJECT_ROOT, SKILLS_DIR
-from providers.catalog import cli_available, provider_info
+from core.config import (
+    USER_DATA_ROOT,
+    DEFAULT_SKILL_DIR,
+    REMOVED_SKILL_DIR,
+    SERVICE_DIR,
+    SKILL_DIR,
+    SKILL_INSTRUCTION_FILE,
+)
+
+
+# A skill folder is used as soon as it holds these files; its folder name is
+# the skill ID. Nothing has to be registered in code.
+SKILL_MANIFEST_FILE = "skill.json"
+SKILL_SERVER_FILE = "server.py"
+SKILL_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
+# A service folder holds these files; its folder name is the service name.
+SERVICE_MANIFEST_FILE = "service.json"
+
+
+@dataclass(frozen=True)
+class ServiceDefinition:
+    name: str
+    directory: Path
+    # Changes when the service's code changes, so it is started again.
+    code_version: tuple = ()
 
 
 @dataclass(frozen=True)
 class SkillDefinition:
-    """A skill described by the ``skill.json`` in its folder.
-
-    ``requires`` lists skills that always run together with this one,
-    ``free_ports`` names environment variables that receive a free port shared
-    with the skills that require this one, and ``user_env`` maps environment
-    variables to templates filled in with the signed-in user's data directory.
-    """
-
     skill_id: str
     description: str
     directory: Path
-    requires: tuple[str, ...] = ()
-    builtin_tools: tuple[str, ...] = ()
-    free_ports: tuple[str, ...] = ()
-    user_env: dict[str, str] = field(default_factory=dict)
-    login_required: bool = False
-
-    @property
-    def has_server(self) -> bool:
-        return (self.directory / "server.py").is_file()
+    # Changes when any file the skill's server runs from changes, so the next
+    # use starts it again with the new code.
+    code_version: tuple
+    # Services the skill needs (skill.json "uses"), started before it.
+    uses: tuple[str, ...] = ()
+    # What the worker reads as the request (skill.json "worker_request"):
+    # "thai" the user's own words, "english" the translation, or "both".
+    worker_request: str = "thai"
 
     @property
     def instructions(self) -> str:
-        instruction_file = self.directory / "SKILL.md"
-        if not instruction_file.is_file():
-            return ""
-
-        return instruction_file.read_text(encoding="utf-8").strip()
-
-
-def load_definitions(root: Path) -> dict[str, SkillDefinition]:
-    definitions: dict[str, SkillDefinition] = {}
-    for manifest in sorted(root.glob("*/skill.json")):
-        data = json.loads(manifest.read_text(encoding="utf-8"))
-        definitions[manifest.parent.name] = SkillDefinition(
-            skill_id=manifest.parent.name,
-            description=data["description"],
-            directory=manifest.parent,
-            requires=tuple(data.get("requires", ())),
-            builtin_tools=tuple(data.get("builtin_tools", ())),
-            free_ports=tuple(data.get("free_ports", ())),
-            user_env=dict(data.get("user_env", {})),
-            login_required=bool(data.get("login_required", False)),
-        )
-    return definitions
-
-
-def find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", 0))
-        return listener.getsockname()[1]
+        path = self.directory / SKILL_INSTRUCTION_FILE
+        if not path.is_file():
+            raise FileNotFoundError(f"ไม่พบคำสั่ง Skill: {path}")
+        return path.read_text(encoding="utf-8").strip()
 
 
 @dataclass(frozen=True)
@@ -77,6 +69,8 @@ class ToolDefinition:
     name: str
     description: str
     input_schema: dict[str, Any]
+    # The tool only looks at state and changes nothing (MCP readOnlyHint).
+    read_only: bool
 
     def as_openai_tool(self) -> dict[str, Any]:
         return {
@@ -90,320 +84,361 @@ class ToolDefinition:
 
 
 class SkillRuntime:
-    def __init__(self, definition: SkillDefinition):
+    """The server process of a skill, or of a service (``port_env`` names the
+    variable that tells it its port)."""
+
+    def __init__(
+        self,
+        definition: SkillDefinition | ServiceDefinition,
+        port_env: str = "MCP_PORT",
+        keep_port: bool = False,
+    ) -> None:
         self.definition = definition
-        self.process = None
-        self.port = None
-        self.stderr_task = None
+        self.port_env = port_env
+        # A service keeps its port across restarts, so the skills already
+        # told where it is still find it.
+        self.keep_port = keep_port
+        self.process: asyncio.subprocess.Process | None = None
+        self.port: int | None = None
+        self.stderr_task: asyncio.Task | None = None
         self.stderr_lines: list[str] = []
         self.lock = asyncio.Lock()
-        self.environment_overrides: dict[str, str] = {}
 
-    async def start(self) -> None:
+    @staticmethod
+    def _free_port() -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            return int(listener.getsockname()[1])
+
+    @property
+    def url(self) -> str:
+        if self.port is None:
+            raise RuntimeError("MCP runtime is not started")
+        return f"http://127.0.0.1:{self.port}/mcp"
+
+    async def start(self, extra_env: dict[str, str] | None = None) -> None:
         async with self.lock:
             if self.process is not None and self.process.returncode is None:
                 return
-
-            self.port = find_free_port()
+            if not self.keep_port or self.port is None:
+                self.port = self._free_port()
             environment = os.environ.copy()
-            environment.update(self.environment_overrides)
-            port_variable = f"{self.definition.skill_id.upper()}_MCP_PORT"
-            environment[port_variable] = str(self.port)
-            server_path = self.definition.directory / "server.py"
+            # One fixed name for every skill, so a skill works whatever its
+            # folder is called.
+            environment[self.port_env] = str(self.port)
+            environment.update(extra_env or {})
             self.process = await asyncio.create_subprocess_exec(
                 sys.executable,
-                str(server_path),
+                str(self.definition.directory / "server.py"),
                 cwd=str(self.definition.directory),
                 env=environment,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
             )
-            self.stderr_task = asyncio.create_task(self._read_stderr())
+            self.stderr_task = asyncio.create_task(self._capture_stderr())
+            for _ in range(100):
+                if self.process.returncode is not None:
+                    detail = self.stderr_lines[-1] if self.stderr_lines else ""
+                    await self.close()
+                    raise RuntimeError(f"MCP server stopped during startup: {detail}")
+                try:
+                    _, writer = await asyncio.open_connection("127.0.0.1", self.port)
+                except OSError:
+                    await asyncio.sleep(0.05)
+                    continue
+                writer.close()
+                await writer.wait_closed()
+                return
+            await self.close()
+            raise TimeoutError("Timed out starting MCP server")
 
-            try:
-                await self._wait_until_ready()
-            except Exception:
-                await self.close()
-                raise
-
-    async def _wait_until_ready(self) -> None:
-        for _ in range(100):
-            if self.process.returncode is not None:
-                details = self.stderr_lines[-1] if self.stderr_lines else ""
-                raise RuntimeError(
-                    f"{self.definition.skill_id} MCP server stopped during startup"
-                    + (f": {details}" if details else "")
-                )
-
-            try:
-                _, writer = await asyncio.open_connection("127.0.0.1", self.port)
-            except OSError:
-                await asyncio.sleep(0.05)
-                continue
-
-            writer.close()
-            await writer.wait_closed()
+    async def _capture_stderr(self) -> None:
+        if self.process is None or self.process.stderr is None:
             return
-
-        raise TimeoutError(f"Timed out starting {self.definition.skill_id} MCP server")
-
-    async def _read_stderr(self) -> None:
-        while self.process is not None:
+        while True:
             line = await self.process.stderr.readline()
-
             if not line:
                 return
-
             message = line.decode("utf-8", errors="replace").strip()
-
             if message:
-                self.stderr_lines.append(message)
-                self.stderr_lines = self.stderr_lines[-30:]
-
-    @property
-    def mcp_config(self) -> dict:
-        if self.port is None:
-            raise RuntimeError(f"{self.definition.skill_id} runtime is not started")
-
-        return {
-            "type": "http",
-            "url": f"http://127.0.0.1:{self.port}/mcp",
-        }
+                self.stderr_lines = [*self.stderr_lines[-29:], message]
 
     async def close(self) -> None:
         process = self.process
-
         if process is None:
             return
-
         if process.stdin is not None:
             process.stdin.write(b"\n")
-
             try:
                 await process.stdin.drain()
             except (BrokenPipeError, ConnectionResetError):
                 pass
-
         try:
             await asyncio.wait_for(process.wait(), timeout=10)
         except asyncio.TimeoutError:
             process.terminate()
             await process.wait()
-
         if self.stderr_task is not None:
             await self.stderr_task
-
         self.process = None
-        self.port = None
+        if not self.keep_port:
+            self.port = None
         self.stderr_task = None
 
 
-class SkillRegistry:
-    def __init__(self, provider_name: str = "claude"):
-        self.central_definitions = load_definitions(SKILLS_DIR)
-        self.claude_definitions = load_definitions(CLAUDE_SKILLS_DIR)
-        self.definitions: dict[str, SkillDefinition] = {}
-        self._session_stack: AsyncExitStack | None = None
-        self._open_sessions: dict[str, ClientSession] = {}
-        self.set_provider(provider_name)
-        self.runtimes = {
-            skill_id: SkillRuntime(definition)
-            for skill_id, definition in self.central_definitions.items()
-            if definition.has_server
-        }
-        shared_environment = {
-            skill_id: {name: str(find_free_port()) for name in definition.free_ports}
-            for skill_id, definition in self.central_definitions.items()
-        }
-        for skill_id, runtime in self.runtimes.items():
-            for owner in (*runtime.definition.requires, skill_id):
-                runtime.environment_overrides.update(shared_environment[owner])
+_reported_problems: set[str] = set()
 
-    def set_provider(self, provider_name: str) -> None:
-        definitions = {
-            skill_id: definition
-            for skill_id, definition in self.central_definitions.items()
-            if skill_id != "admin"
+
+def _code_version(directory: Path) -> tuple:
+    # skill.md and skill.json are read fresh for every task and message, and
+    # the skill's server reads neither, so editing them needs no restart.
+    return tuple(sorted(
+        (str(path.relative_to(directory)), path.stat().st_mtime_ns, path.stat().st_size)
+        for path in directory.rglob("*")
+        if path.is_file()
+        and "__pycache__" not in path.parts
+        and path.name not in (SKILL_INSTRUCTION_FILE, SKILL_MANIFEST_FILE, SERVICE_MANIFEST_FILE)
+    ))
+
+
+def _report(problem: str) -> None:
+    # Scanned before every message, so say it once, not every time.
+    if problem not in _reported_problems:
+        _reported_problems.add(problem)
+        print(problem)
+
+
+def scan_services(root: Path = SERVICE_DIR) -> dict[str, ServiceDefinition]:
+    """Every usable service folder in ``root``."""
+    services: dict[str, ServiceDefinition] = {}
+    for manifest in sorted(root.glob(f"*/{SERVICE_MANIFEST_FILE}")):
+        directory = manifest.parent
+        if not SKILL_ID_PATTERN.match(directory.name):
+            _report(f"ข้าม Service {directory.name}: ชื่อโฟลเดอร์ต้องเป็น a-z, 0-9 หรือ _")
+        elif not (directory / SKILL_SERVER_FILE).is_file():
+            _report(f"ข้าม Service {directory.name}: ไม่มีไฟล์ {SKILL_SERVER_FILE}")
+        else:
+            services[directory.name] = ServiceDefinition(
+                directory.name, directory, _code_version(directory)
+            )
+    return services
+
+
+def scan_skills(root: Path = SKILL_DIR) -> dict[str, SkillDefinition]:
+    """Every usable skill folder in ``root``; unusable ones are reported and skipped."""
+    definitions: dict[str, SkillDefinition] = {}
+    services = scan_services()
+    for manifest in sorted(root.glob(f"*/{SKILL_MANIFEST_FILE}")):
+        directory = manifest.parent
+        skill_id = directory.name
+        try:
+            if not SKILL_ID_PATTERN.match(skill_id):
+                raise ValueError("ชื่อโฟลเดอร์ต้องเป็น a-z, 0-9 หรือ _ และขึ้นต้นด้วยตัวอักษร")
+            for required in (SKILL_SERVER_FILE, SKILL_INSTRUCTION_FILE):
+                if not (directory / required).is_file():
+                    raise ValueError(f"ไม่มีไฟล์ {required}")
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            description = data.get("description") if isinstance(data, dict) else None
+            if not isinstance(description, str) or not description.strip():
+                raise ValueError(f"{SKILL_MANIFEST_FILE} ต้องมี description")
+            uses = data.get("uses", [])
+            if not isinstance(uses, list) or not all(isinstance(item, str) for item in uses):
+                raise ValueError(f"uses ใน {SKILL_MANIFEST_FILE} ต้องเป็นรายชื่อ service")
+            missing = [name for name in uses if name not in services]
+            if missing:
+                raise ValueError("ไม่พบ Service " + ", ".join(missing))
+            worker_request = data.get("worker_request", "thai")
+            if worker_request not in ("thai", "english", "both"):
+                raise ValueError("worker_request ต้องเป็น thai, english หรือ both")
+            code_version = _code_version(directory)
+        except (OSError, ValueError) as error:
+            _report(f"ข้าม Skill {skill_id}: {error}")
+            continue
+        definitions[skill_id] = SkillDefinition(
+            skill_id=skill_id,
+            description=description.strip(),
+            directory=directory,
+            code_version=code_version,
+            uses=tuple(uses),
+            worker_request=worker_request,
+        )
+    return definitions
+
+
+def _set_aside(skill_id: str) -> Path | None:
+    """Keep a copy of a skill in REMOVED_SKILL_DIR, then empty its folder."""
+    target = SKILL_DIR / skill_id
+    if not target.is_dir():
+        return None
+    kept = REMOVED_SKILL_DIR / f"{skill_id}-{time.strftime('%Y%m%d-%H%M%S')}"
+    shutil.copytree(target, kept, ignore=shutil.ignore_patterns("__pycache__"))
+    # A running skill keeps its folder open as its working directory, so on
+    # Windows only the folder's contents can be removed, not the folder itself.
+    shutil.rmtree(target, ignore_errors=True)
+    return kept
+
+
+def remove_skill(skill_id: str) -> Path:
+    """Take a skill out of use; its last version stays in REMOVED_SKILL_DIR."""
+    if not SKILL_ID_PATTERN.match(skill_id):
+        raise ValueError(f"ไม่มี Skill ชื่อ {skill_id}")
+    kept = _set_aside(skill_id)
+    if kept is None:
+        raise ValueError(f"ไม่มี Skill ชื่อ {skill_id}")
+    return kept
+
+
+def restore_default_skill(skill_id: str) -> Path | None:
+    """Replace a skill with the system's original copy.
+
+    The version being replaced, with all its edits, is kept in
+    REMOVED_SKILL_DIR, and its path is returned.
+    """
+    source = DEFAULT_SKILL_DIR / skill_id
+    if not SKILL_ID_PATTERN.match(skill_id) or not source.is_dir():
+        raise ValueError(f"ไม่มี Skill เริ่มต้นชื่อ {skill_id}")
+    kept = _set_aside(skill_id)
+    shutil.copytree(
+        source, SKILL_DIR / skill_id,
+        ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True,
+    )
+    return kept
+
+
+class SkillRegistry:
+    def __init__(self) -> None:
+        # A new installation starts with the system's own skills.
+        if not SKILL_DIR.exists():
+            shutil.copytree(
+                DEFAULT_SKILL_DIR, SKILL_DIR, ignore=shutil.ignore_patterns("__pycache__")
+            )
+        REMOVED_SKILL_DIR.mkdir(exist_ok=True)
+        self.definitions = scan_skills()
+        self.runtimes = {key: SkillRuntime(value) for key, value in self.definitions.items()}
+        # Started only when a skill that uses them starts.
+        self.services: dict[str, SkillRuntime] = {}
+        # A service keeps its port even when its code changes and it is
+        # started again, so skills already told where it is still find it.
+        self.service_ports: dict[str, int] = {}
+        # Where skills keep the signed-in user's tokens and browser profile.
+        self.user_env = self._user_env(None)
+
+    @staticmethod
+    def _user_env(user_id: int | None) -> dict[str, str]:
+        directory = (USER_DATA_ROOT / (str(user_id) if user_id is not None else "default")).resolve()
+        return {
+            "AIPC_USER_DATA_DIR": str(directory),
+            "AIPC_BROWSER_DATA_DIR": str(directory / "browser_data"),
         }
-        if provider_info(provider_name).claude_skills:
-            definitions.update(self.claude_definitions)
-        # Admin runs on Claude CLI, so it is only offered when that is installed.
-        if cli_available("claude"):
-            definitions["admin"] = self.central_definitions["admin"]
-        self.definitions = definitions
 
     async def set_active_user(self, user_id: int | None) -> None:
-        user_directory = (
-            PROJECT_ROOT / "data" / "users" / (str(user_id) if user_id is not None else "default")
-        ).resolve()
-        for runtime in self.runtimes.values():
-            definition = runtime.definition
-            if not definition.user_env:
-                continue
-            # A skill that needs a login gets no directory without a user, so it
-            # cannot reuse another account's token.
-            values = (
-                {}
-                if user_id is None and definition.login_required
-                else {
-                    name: str(Path(template.format(user_dir=user_directory)))
-                    for name, template in definition.user_env.items()
-                }
-            )
-            current = {
-                name: runtime.environment_overrides.get(name)
-                for name in definition.user_env
-            }
-            if current == {name: values.get(name) for name in definition.user_env}:
-                continue
+        """Running skills and services hold the last user's data, so they
+        stop and start again with the new user's when next needed."""
+        user_env = self._user_env(user_id)
+        if user_env == self.user_env:
+            return
+        self.user_env = user_env
+        for runtime in [*self.runtimes.values(), *self.services.values()]:
             await runtime.close()
-            for name in definition.user_env:
-                if name in values:
-                    runtime.environment_overrides[name] = values[name]
-                else:
-                    runtime.environment_overrides.pop(name, None)
 
-    def catalog(self) -> str:
-        return "\n".join(
-            f"- `{definition.skill_id}`: {definition.description}"
-            for definition in self.definitions.values()
-        )
+    async def _refresh_services(self) -> None:
+        """Stop services whose code changed or that were removed; the next
+        skill that needs one starts it again with the new code."""
+        found = scan_services()
+        for name, service in list(self.services.items()):
+            new = found.get(name)
+            if new is None or new.code_version != service.definition.code_version:
+                await service.close()
+                del self.services[name]
+
+    async def refresh(self) -> bool:
+        """Pick up skill folders added, changed or removed since the last scan."""
+        await self._refresh_services()
+        found = scan_skills()
+        if found == self.definitions:
+            return False
+        for skill_id, runtime in list(self.runtimes.items()):
+            # Only a removed skill, new code or other services need its server
+            # restarted; a new description only changes what Chat reads.
+            new = found.get(skill_id)
+            old = self.definitions[skill_id]
+            if new is None or new.code_version != old.code_version or new.uses != old.uses:
+                await runtime.close()
+                del self.runtimes[skill_id]
+        for skill_id, definition in found.items():
+            if skill_id not in self.runtimes:
+                self.runtimes[skill_id] = SkillRuntime(definition)
+        self.definitions = found
+        return True
+
+    def catalog(self) -> dict[str, str]:
+        """What Chat sees of each skill: its description."""
+        return {key: value.description for key, value in self.definitions.items()}
 
     def resolve(self, skill_ids: list[str]) -> list[SkillDefinition]:
-        unknown = [skill_id for skill_id in skill_ids if skill_id not in self.definitions]
-
+        unknown = [item for item in skill_ids if item not in self.definitions]
         if unknown:
             raise ValueError("Unknown skill IDs: " + ", ".join(unknown))
+        return [self.definitions[item] for item in skill_ids]
 
-        resolved_ids: list[str] = []
-
-        def add_with_dependencies(skill_id: str) -> None:
-            if skill_id in resolved_ids:
-                return
-
-            resolved_ids.append(skill_id)
-
-            for dependency_id in self.definitions[skill_id].requires:
-                add_with_dependencies(dependency_id)
-
-        for skill_id in skill_ids:
-            add_with_dependencies(skill_id)
-
-        return [self.definitions[skill_id] for skill_id in resolved_ids]
+    async def _start_skill(self, skill_id: str) -> SkillRuntime:
+        """Start the skill's services first, then the skill, telling it where
+        each service is (for example CHROMIUM_URL)."""
+        definition = self.definitions[skill_id]
+        addresses: dict[str, str] = {}
+        if definition.uses:
+            found = scan_services()
+            for name in definition.uses:
+                service = self.services.get(name)
+                if service is None:
+                    service = SkillRuntime(found[name], port_env="SERVICE_PORT", keep_port=True)
+                    service.port = self.service_ports.get(name)
+                    self.services[name] = service
+                await service.start(self.user_env)
+                self.service_ports[name] = service.port
+                addresses[f"{name.upper()}_URL"] = f"http://127.0.0.1:{service.port}"
+        runtime = self.runtimes[skill_id]
+        await runtime.start({**self.user_env, **addresses})
+        return runtime
 
     async def start_runtimes(self, definitions: list[SkillDefinition]) -> None:
         for definition in definitions:
-            runtime = self.runtimes.get(definition.skill_id)
-
-            if runtime is not None:
-                await runtime.start()
-
-    def mcp_servers(self, definitions: list[SkillDefinition]) -> dict:
-        return {
-            definition.skill_id: self.runtimes[definition.skill_id].mcp_config
-            for definition in definitions
-            if definition.skill_id in self.runtimes
-        }
+            await self._start_skill(definition.skill_id)
 
     @asynccontextmanager
     async def _session(self, skill_id: str) -> AsyncIterator[ClientSession]:
-        runtime = self.runtimes[skill_id]
-        await runtime.start()
-        async with streamable_http_client(runtime.mcp_config["url"]) as transport:
+        runtime = await self._start_skill(skill_id)
+        async with streamable_http_client(runtime.url) as transport:
             async with ClientSession(transport[0], transport[1]) as session:
                 await session.initialize()
                 yield session
 
-    @asynccontextmanager
-    async def task_sessions(self) -> AsyncIterator[None]:
-        """Keep MCP sessions open for every tool call made inside this block.
-
-        The sessions close in the task that opened them, so a block must not
-        span several asyncio tasks.
-        """
-        try:
-            async with AsyncExitStack() as stack:
-                self._session_stack = stack
-                self._open_sessions = {}
-                try:
-                    yield
-                finally:
-                    self._session_stack = None
-                    self._open_sessions = {}
-        except BaseExceptionGroup as group:
-            # The MCP client's task groups wrap any error raised inside this
-            # block; surface the original error instead of the wrapper.
-            error: BaseException = group
-            while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
-                error = error.exceptions[0]
-            if error is group:
-                raise
-            raise error from None
-
-    async def _use_session(self, skill_id: str, action):
-        if self._session_stack is None:
-            async with self._session(skill_id) as session:
-                return await action(session)
-
-        session = self._open_sessions.get(skill_id)
-        if session is None:
-            session = await self._session_stack.enter_async_context(
-                self._session(skill_id)
-            )
-            self._open_sessions[skill_id] = session
-        return await action(session)
-
-    async def list_tools(
-        self,
-        definitions: list[SkillDefinition],
-    ) -> list[ToolDefinition]:
+    async def list_tools(self, definitions: list[SkillDefinition]) -> list[ToolDefinition]:
         tools: list[ToolDefinition] = []
         for definition in definitions:
-            if definition.skill_id not in self.runtimes:
-                continue
-            result = await self._use_session(
-                definition.skill_id, lambda session: session.list_tools()
-            )
-            tools.extend(
-                ToolDefinition(
-                    skill_id=definition.skill_id,
-                    name=tool.name,
-                    description=tool.description or "",
-                    input_schema=tool.input_schema,
+            async with self._session(definition.skill_id) as session:
+                result = await session.list_tools()
+                tools.extend(
+                    ToolDefinition(
+                        skill_id=definition.skill_id,
+                        name=tool.name,
+                        description=tool.description or "",
+                        input_schema=tool.input_schema,
+                        read_only=bool(tool.annotations and tool.annotations.read_only_hint),
+                    )
+                    for tool in result.tools
                 )
-                for tool in result.tools
-            )
         return tools
 
-    async def call_tool(
-        self,
-        tool: ToolDefinition,
-        arguments: dict[str, Any],
-    ) -> dict[str, Any]:
-        # Every model gets the same answer for invalid arguments: an error
-        # result it can correct, without running the tool.
-        validator = jsonschema.validators.validator_for(tool.input_schema)
-        problems = [
-            problem.message
-            for problem in validator(tool.input_schema).iter_errors(arguments)
-        ]
-        if problems:
-            return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": f"Invalid arguments for {tool.name}: "
-                        + "; ".join(problems),
-                    }
-                ],
-                "is_error": True,
-            }
-        result = await self._use_session(
-            tool.skill_id, lambda session: session.call_tool(tool.name, arguments)
-        )
-        return result.model_dump(mode="json", exclude_none=True)
+    async def call_tool(self, tool: ToolDefinition, arguments: dict[str, Any]) -> dict[str, Any]:
+        async with self._session(tool.skill_id) as session:
+            result = await session.call_tool(tool.name, arguments)
+            return result.model_dump(mode="json", exclude_none=True)
 
     async def close(self) -> None:
+        # Skills first, so none is left using a service that has stopped.
         for runtime in reversed(list(self.runtimes.values())):
             await runtime.close()
+        for service in self.services.values():
+            await service.close()

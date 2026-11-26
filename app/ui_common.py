@@ -54,12 +54,6 @@ QLabel { background: transparent; }
 QFrame#topBar, QFrame#panel, QFrame#composer, QFrame#card { background: #071527; border: 1px solid #1677d2; border-radius: 18px; }
 QFrame#sidebar { background: #030d1a; border: none; }
 QFrame#deviceCard { background: #071527; border: 1px solid #145f9f; border-radius: 14px; }
-QFrame#attachmentCard { background: #0b2637; border: 1px solid #16a79e; border-radius: 16px; }
-QFrame#attachmentCard:hover { background: #10374d; border-color: #2ad5ca; }
-QFrame#attachmentTile { background: #10243a; border: 1px solid #526f91; border-radius: 12px; }
-QFrame#attachmentTile:hover { border-color: #2298ff; }
-QPushButton#attachmentRemove { background: #ff4d5b; border: 1px solid #ff7a85; border-radius: 9px; padding: 0px; }
-QPushButton#attachmentRemove:hover { background: #b82837; border-color: #ff8993; }
 QLabel#deviceIcon { color: #eef7ff; font-size: 23px; font-weight: 700; }
 QLabel#activityStatus { color: #dbe9f8; padding: 2px 12px; }
 QLabel#title { font-size: 30px; font-weight: 700; }
@@ -109,8 +103,6 @@ QPushButton#micButton { font-size: 22px; padding: 10px; border-color: #168bea; }
 QPushButton#micButton:disabled { background: #434c57; color: #aeb8c4; border-color: #697481; }
 QPushButton#micButton[recording="true"] { background: #ff3347; border-color: #ff5969; }
 QPushButton#micButton[recording="true"]:hover { background: #c92638; }
-QPushButton#removeFolder { color: #ff4d5b; background: transparent; border: 1px solid #8b3440; padding: 8px; font-weight: 700; }
-QPushButton#removeFolder:hover { color: white; background: #a52e3b; border-color: #ff5969; }
 QDialog#popup { background: #f7f9fc; color: #10243a; border: 1px solid #c9d8e8; }
 QDialog#popup QLabel { background: transparent; color: #10243a; }
 QDialog#popup QLabel#muted { color: #52677f; }
@@ -258,66 +250,8 @@ def clear_layout(layout) -> None:
             widget.deleteLater()
 
 
-class AttachmentCard(QFrame):
-    clicked = Signal(str)
-
-    def __init__(self, source_path: str, parent=None) -> None:
-        super().__init__(parent)
-        self.source_path = source_path
-        self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip("คลิกเพื่อบันทึกไฟล์")
-
-    def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
-            self.clicked.emit(self.source_path)
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
-
 class MessageInput(QPlainTextEdit):
     submit_requested = Signal()
-    attachments_added = Signal(object)
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setAcceptDrops(True)
-
-    def insertFromMimeData(self, source) -> None:
-        local_urls = [url for url in source.urls() if url.isLocalFile()]
-        paths = [
-            url.toLocalFile()
-            for url in local_urls
-            if Path(url.toLocalFile()).is_file()
-        ]
-        if local_urls:
-            if paths:
-                self.attachments_added.emit(paths)
-            return
-        if not paths and source.hasText():
-            candidate_urls = [
-                value.strip()
-                for value in source.text().splitlines()
-                if value.strip().lower().startswith("file:///")
-            ]
-            local_targets = [
-                Path(url.toLocalFile())
-                for url in map(QUrl, candidate_urls)
-                if url.isLocalFile()
-            ]
-            paths = [
-                str(path)
-                for path in local_targets
-                if path.is_file()
-            ]
-            if local_targets:
-                if paths:
-                    self.attachments_added.emit(paths)
-                return
-        if paths:
-            self.attachments_added.emit(paths)
-            return
-        super().insertFromMimeData(source)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if (
@@ -328,78 +262,6 @@ class MessageInput(QPlainTextEdit):
             self.submit_requested.emit()
             return
         super().keyPressEvent(event)
-
-
-class AttachmentTile(QFrame):
-    removed = Signal(str)
-
-    IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
-
-    def __init__(self, path: Path, parent=None, removable: bool = True) -> None:
-        super().__init__(parent)
-        self.path = path.resolve()
-        self.setObjectName("attachmentTile")
-        self.setFixedSize(64, 64)
-        self.setToolTip(str(self.path))
-
-        layout = QGridLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(0)
-
-        preview = QLabel()
-        preview.setAlignment(Qt.AlignCenter)
-        preview.setAttribute(Qt.WA_TransparentForMouseEvents)
-        preview.setFixedSize(54, 54)
-        if self.path.suffix.lower() in self.IMAGE_SUFFIXES:
-            pixmap = QPixmap(str(self.path))
-            if not pixmap.isNull():
-                preview.setPixmap(
-                    pixmap.scaled(
-                        50,
-                        50,
-                        Qt.KeepAspectRatio,
-                        Qt.SmoothTransformation,
-                    )
-                )
-        else:
-            preview.setPixmap(make_icon("document", 22, "#eef7ff").pixmap(22, 22))
-            filename = QLabel(self._compact_filename(self.path, 54))
-            filename.setAlignment(Qt.AlignCenter)
-            filename.setStyleSheet(
-                "color:#dbe9f8;font-size:7px;font-weight:600;background:transparent;"
-            )
-            filename.setAttribute(Qt.WA_TransparentForMouseEvents)
-            layout.addWidget(filename, 0, 0, alignment=Qt.AlignHCenter | Qt.AlignBottom)
-
-        layout.addWidget(preview, 0, 0)
-        if removable:
-            remove_button = QPushButton()
-            remove_button.setObjectName("attachmentRemove")
-            remove_button.setIcon(make_icon("close", 8, "#ffffff"))
-            remove_button.setIconSize(QSize(8, 8))
-            remove_button.setFixedSize(18, 18)
-            remove_button.setToolTip("นำไฟล์ออก")
-            remove_button.clicked.connect(lambda: self.removed.emit(str(self.path)))
-            layout.addWidget(
-                remove_button,
-                0,
-                0,
-                alignment=Qt.AlignTop | Qt.AlignRight,
-            )
-
-    @staticmethod
-    def _compact_filename(path: Path, width: int) -> str:
-        suffix = path.suffix
-        compact_suffix = suffix.lstrip(".")
-        stem = path.stem
-        full_name = path.name
-        max_characters = max(8, width // 6)
-        if len(full_name) <= max_characters:
-            return full_name
-        stem_length = max(1, max_characters - len(suffix))
-        if stem:
-            return f"{stem[:stem_length]}{suffix}"
-        return f".{compact_suffix}" if suffix else "..."
 
 
 class ToggleSwitch(QAbstractButton):
@@ -497,113 +359,3 @@ class ProfileButton(QAbstractButton):
         painter.setPen(QPen(QColor("#f3f7ff"), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         painter.drawLine(QPointF(arrow_x - 7, arrow_y + 4), QPointF(arrow_x, arrow_y - 4))
         painter.drawLine(QPointF(arrow_x, arrow_y - 4), QPointF(arrow_x + 7, arrow_y + 4))
-
-
-class PermissionModeButton(QAbstractButton):
-    def __init__(self, label: str = "ขออนุมัติ", parent=None):
-        super().__init__(parent)
-        self.label = ""
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(48)
-        self.set_label(label)
-
-    def set_label(self, label: str) -> None:
-        self.label = label
-        text_width = QFontMetrics(self.font()).horizontalAdvance(label)
-        self.setFixedWidth(text_width + 58)
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        del event
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        if not self.isEnabled():
-            background = QColor("#0b1726")
-            border = QColor("#344c68")
-            foreground = QColor("#71859f")
-        else:
-            background = QColor("#1a3555") if self.underMouse() else QColor("#13243a")
-            border = QColor("#2e9bff") if self.underMouse() else QColor("#66809d")
-            foreground = QColor("#f3f7ff")
-        painter.setPen(QPen(border, 1.5))
-        painter.setBrush(background)
-        painter.drawRoundedRect(
-            QRectF(1, 1, self.width() - 2, self.height() - 2),
-            14,
-            14,
-        )
-
-        painter.setPen(foreground)
-        text_rect = self.rect().adjusted(14, 0, -38, 0)
-        painter.drawText(text_rect, Qt.AlignCenter, self.label)
-
-        arrow_x = self.width() - 21
-        arrow_y = self.height() / 2
-        painter.setPen(
-            QPen(
-                foreground,
-                2.5,
-                Qt.SolidLine,
-                Qt.RoundCap,
-                Qt.RoundJoin,
-            )
-        )
-        painter.drawLine(
-            QPointF(arrow_x - 6, arrow_y + 3),
-            QPointF(arrow_x, arrow_y - 3),
-        )
-        painter.drawLine(
-            QPointF(arrow_x, arrow_y - 3),
-            QPointF(arrow_x + 6, arrow_y + 3),
-        )
-
-
-
-class PillMenuButton(QAbstractButton):
-    """Compact rounded button with a chevron that opens a menu."""
-
-    def __init__(self, label: str = "", parent=None):
-        super().__init__(parent)
-        self.label = ""
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(32)
-        self.set_label(label)
-
-    def set_label(self, label: str) -> None:
-        self.label = label
-        text_width = QFontMetrics(self.font()).horizontalAdvance(label)
-        self.setFixedWidth(min(max(text_width + 46, 72), 280))
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        del event
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        if not self.isEnabled():
-            background = QColor("#0c1829")
-            border = QColor("#26384f")
-            foreground = QColor("#62748c")
-        else:
-            hovered = self.underMouse()
-            background = QColor("#15304f") if hovered else QColor("#102238")
-            border = QColor("#2e9bff") if hovered else QColor("#36506f")
-            foreground = QColor("#e6efff")
-        painter.setPen(QPen(border, 1.2))
-        painter.setBrush(background)
-        radius = self.height() / 2 - 1
-        painter.drawRoundedRect(
-            QRectF(0.6, 0.6, self.width() - 1.2, self.height() - 1.2),
-            radius,
-            radius,
-        )
-        painter.setPen(foreground)
-        text_rect = self.rect().adjusted(14, 0, -30, 0)
-        text = QFontMetrics(self.font()).elidedText(
-            self.label, Qt.ElideRight, text_rect.width()
-        )
-        painter.drawText(text_rect, Qt.AlignVCenter | Qt.AlignLeft, text)
-        center_x = self.width() - 18
-        center_y = self.height() / 2
-        painter.setPen(QPen(foreground, 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        painter.drawLine(QPointF(center_x - 4, center_y - 2), QPointF(center_x, center_y + 2))
-        painter.drawLine(QPointF(center_x, center_y + 2), QPointF(center_x + 4, center_y - 2))

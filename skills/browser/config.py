@@ -2,18 +2,10 @@ import os
 from pathlib import Path
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-USER_DATA_DIR = Path(
-    os.environ.get(
-        "AIPC_BROWSER_DATA_DIR",
-        PROJECT_ROOT / "data" / "users" / "default" / "browser_data",
-    )
-).resolve()
-HEADLESS = False
-BROWSER_ARGUMENTS = [
-    "--disable-blink-features=AutomationControlled",
-]
 MCP_HOST = "127.0.0.1"
-MCP_PORT = int(os.environ.get("BROWSER_MCP_PORT", "8765"))
-BROWSER_BRIDGE_HOST = os.environ.get("BROWSER_BRIDGE_HOST", "127.0.0.1")
-BROWSER_BRIDGE_PORT = int(os.environ.get("BROWSER_BRIDGE_PORT", "8875"))
+MCP_PORT = int(os.environ.get("MCP_PORT", "8765"))
+# The shared browser (services/chromium), given by the system that starts
+# this skill because skill.json lists it in "uses".
+CHROMIUM_URL = os.environ.get("CHROMIUM_URL", "http://127.0.0.1:8790")
+# The websites list in skill.md is the only list of URLs that may be opened.
+WEBSITES_FILE = Path(__file__).resolve().parent / "skill.md"

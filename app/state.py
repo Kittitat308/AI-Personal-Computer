@@ -14,7 +14,6 @@ class RuntimeState:
     tts_enabled: bool = False
     assistant_busy: bool = False
     voice_mode: str = "normal"
-    allowed_folder: str | None = None
 
     @property
     def logged_in(self) -> bool:
@@ -29,5 +28,4 @@ class RuntimeState:
         self.current_user_id = None
         self.current_username = ""
         self.current_nickname = ""
-        self.allowed_folder = None
         self.assistant_busy = False

@@ -16,6 +16,7 @@ from speech.stt.config import (
     SAMPLE_RATE,
     TOKENS_PATH,
 )
+from speech.stt.text_fix import fix_text
 
 
 class STTService:
@@ -79,7 +80,9 @@ class STTService:
             stream = self.recognizer.create_stream()
             stream.accept_waveform(SAMPLE_RATE, samples)
             self.recognizer.decode_stream(stream)
-            text = stream.result.text.strip()
+            # Thai digits, a leading "ก็" and missing spaces, fixed before
+            # anything reads the text.
+            text = fix_text(stream.result.text)
 
         if self._cancel_requested.is_set():
             return ""

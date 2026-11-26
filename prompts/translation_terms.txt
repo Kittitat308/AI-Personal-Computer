@@ -1,0 +1,18 @@
+# Thai words the translation model must translate exactly as written here.
+# One line per word group: Thai words separated by commas -> English.
+# Read fresh for every translation, so edits apply at once.
+เมล, อีเมล -> email
+จีเมล -> Gmail
+ยูทูป, ยูทุบ -> YouTube
+เฟซบุ๊ก, เฟซบุ๊ค, เฟ๊สบุ๊ค, เฟ๊ซบุ๊ค -> Facebook
+เน็ตฟิก -> Netflix
+ปฏิทิน, คาเลนด้า -> Google Calendar
+กูเกิล, กูเกิ้ล -> Google
+เบราว์เซอร์, บราวเซอร์, เบาเซอร์ -> browser
+ช่อง -> channel
+เข้า -> Open
+เช้านี้ -> this morning
+บ่ายนี้ -> this afternoon
+เย็นนี้ -> this evening
+ว่าง -> free
+งานเยอะ -> busy

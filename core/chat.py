@@ -1,135 +1,45 @@
-from collections import deque
-from dataclasses import dataclass
-from pathlib import Path
+from typing import Any
 
-from core.config import (
-    CHAT_RECENT_TURNS_TO_KEEP,
-    CHAT_SESSION_TURN_LIMIT,
-    PROMPTS_DIR,
-    validate_session_settings,
-)
-from core.schemas import ChatResult
-from providers.base import AIProvider
-
-
-@dataclass
-class ConversationTurn:
-    user: str
-    assistant: str
+from core.config import PROMPT_DIR
+from core.local_ai import LocalAI
+from core.schemas import chat_schema, validate_chat_result
 
 
 class ChatAI:
     def __init__(
-        self,
-        provider: AIProvider,
-        skill_catalog: str,
-        turn_limit: int = CHAT_SESSION_TURN_LIMIT,
-        recent_turns_to_keep: int = CHAT_RECENT_TURNS_TO_KEEP,
-    ):
-        validate_session_settings()
-        self.provider = provider
-        self.turn_limit = turn_limit
-        self.recent_turns_to_keep = recent_turns_to_keep
-        self.skill_catalog = skill_catalog
-        # Folder the user allowed the worker to work in, if any.
-        self.selected_folder: str | None = None
-        self.base_prompt = (PROMPTS_DIR / "chat.md").read_text(encoding="utf-8")
-        self.turn_count = 0
-        self.history: deque[ConversationTurn] = deque(maxlen=turn_limit)
+        self, local_ai: LocalAI, available_skills: dict[str, str]
+    ) -> None:
+        self.local_ai = local_ai
+        self.base_prompt = (PROMPT_DIR / "chat.md").read_text(encoding="utf-8").strip()
+        self.update_skills(available_skills)
 
-    def _system_prompt(self) -> str:
-        sections = [
-            self.base_prompt.strip(),
-            "## Available skills\n\n" + self.skill_catalog.strip(),
-        ]
-        if self.selected_folder:
-            sections.append(
-                "## Selected folder\n\n"
-                f"The user selected this folder for the Worker: {self.selected_folder}\n"
-                "Requests about its files, such as reading, summarizing, "
-                "creating, editing, renaming, moving or deleting them, are tasks "
-                "for a skill that works with files. When the user says this "
-                "folder or the selected folder, it means this path."
-            )
-        return "\n\n".join(sections)
-
-    def _messages(self, current_content) -> list[dict]:
-        messages: list[dict] = [
-            {"role": "system", "content": self._system_prompt()}
-        ]
-        for turn in self.history:
-            messages.extend(
-                [
-                    {"role": "user", "content": turn.user},
-                    {"role": "assistant", "content": turn.assistant},
-                ]
-            )
-        messages.append({"role": "user", "content": current_content})
-        return messages
-
-    async def generate(
-        self,
-        user_message: str,
-        previous_execution_result: str | None = None,
-        attachments: list[Path] | None = None,
-    ) -> ChatResult:
-        prompt = user_message.strip()
-        if previous_execution_result:
-            prompt = (
-                "Previous execution result:\n"
-                + previous_execution_result.strip()
-                + "\n\nCurrent user message:\n"
-                + prompt
-            )
-
-        attachment_paths = attachments or []
-        message_content = self.provider.user_content(prompt, attachment_paths)
-
-        try:
-            raw = await self.provider.generate_chat(
-                self._messages(message_content),
-                ChatResult.model_json_schema(),
-            )
-        except Exception:
-            await self.provider.reset_chat()
-            raise
-        result = ChatResult.model_validate(raw)
-        history_message = user_message.strip()
-        if attachment_paths:
-            filenames = ", ".join(path.name for path in attachment_paths)
-            history_message += f" [ไฟล์แนบ: {filenames}]"
-        self.history.append(
-            ConversationTurn(user=history_message, assistant=result.response)
-        )
-        self.turn_count += 1
-        return result
-
-    def record_worker_result(self, response: str) -> None:
-        if self.history:
-            self.history[-1].assistant = response.strip()
-
-    def record_worker_continuation(self, user_message: str, response: str) -> None:
-        self.history.append(
-            ConversationTurn(user=user_message.strip(), assistant=response.strip())
+    def update_skills(self, available_skills: dict[str, str]) -> None:
+        self.available_skills = available_skills
+        self.schema = chat_schema(list(available_skills))
+        catalog = "\n".join(
+            f"- `{skill_id}`: {description}"
+            for skill_id, description in available_skills.items()
+        ) or "- No skills are currently available."
+        self.system_prompt = self.base_prompt + (
+            "\n\n## Runtime output contract\n\n"
+            "Return exactly one JSON object with `skill_id` and `respond`. "
+            "For conversation, return an empty `skill_id`. For an action, "
+            "return the one skill ID that does it."
+            "\n\n## Available skills\n\n"
+            + catalog
         )
 
-    @property
-    def rotation_due(self) -> bool:
-        return self.turn_count >= self.turn_limit
-
-    async def rotate_if_due(self) -> bool:
-        if not self.rotation_due:
-            return False
-        retained = list(self.history)[-self.recent_turns_to_keep :]
-        await self.provider.reset_chat()
-        self.history = deque(retained, maxlen=self.turn_limit)
-        self.turn_count = 0
-        return True
-
-    async def reset(self) -> None:
-        await self.provider.reset_chat()
-        self.history.clear()
-        self.turn_count = 0
-
-    async def close(self) -> None:
-        await self.provider.reset_chat()
+    async def generate(self, user_message: str, translated: str | None = None) -> dict[str, Any]:
+        """Chat reads `translated` when given; the worker always gets the
+        user's own words, so names are never lost in translation."""
+        message = user_message.strip()
+        if not message:
+            raise ValueError("ข้อความต้องไม่ว่าง")
+        messages = [
+            {"role": "system", "content": self.system_prompt},
+            {"role": "user", "content": (translated or "").strip() or message},
+        ]
+        raw = await self.local_ai.generate_chat(messages, self.schema)
+        if raw["task"] is not None:
+            raw["task"]["request"] = message
+        return validate_chat_result(raw, set(self.available_skills))
