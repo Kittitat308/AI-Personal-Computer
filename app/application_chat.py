@@ -117,6 +117,13 @@ class ChatMixin:
                 self.window.chat.set_busy(False)
             if failed and not self.operation_canceling:
                 self.window.chat.show_activity_error("แปลงเสียงเป็นข้อความล้มเหลว")
+                # Spoken too: whoever talks to the system may not be looking at it.
+                self._speak_error("stt_failed")
+
+    def _speak_error(self, key: str) -> None:
+        """A ready-made spoken error message (speech/tts/error_sounds.py)."""
+        if self.state.tts_enabled:
+            self.audio_queue.enqueue_error(key)
 
     async def process_message(
         self, text: str, busy_already: bool = False, source: str = "typed"
@@ -162,6 +169,7 @@ class ChatMixin:
                 turn["worker"] = error.worker_record
             self._offer_report(turn, None)
             self._show_error(f"เกิดข้อผิดพลาด: {error}")
+            self._speak_error("failed")  # any AI or skill error
         finally:
             if not self.operation_canceling:
                 self.state.assistant_busy = False

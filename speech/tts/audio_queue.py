@@ -8,8 +8,9 @@ from speech.tts.tts import TTSService
 class AudioQueue:
     def __init__(self, tts: TTSService | None = None) -> None:
         self.tts = tts or TTSService()
-        # Each text with the future set once its speech has been made.
-        self._queue: asyncio.Queue[tuple[str, asyncio.Future] | None] = asyncio.Queue()
+        # Each text with the future set once its speech has been made. A ready-made
+        # error message is queued as ("error", key) in place of the text.
+        self._queue: asyncio.Queue[tuple[str | tuple[str, str], asyncio.Future] | None] = asyncio.Queue()
         self._consumer: asyncio.Task | None = None
 
     async def start(self) -> None:
@@ -34,6 +35,14 @@ class AudioQueue:
         else:
             synthesized.set_result(None)
         return synthesized
+
+    def enqueue_error(self, key: str) -> asyncio.Future:
+        """Queues a ready-made error message (speech/tts/error_sounds.py)."""
+        if self._consumer is None:
+            raise RuntimeError("Audio Queue ยังไม่ได้เริ่มทำงาน")
+        played = asyncio.get_running_loop().create_future()
+        self._queue.put_nowait((("error", key), played))
+        return played
 
     async def wait_until_idle(self) -> None:
         await self._queue.join()
@@ -84,7 +93,14 @@ class AudioQueue:
 
                 text, synthesized = item
                 try:
-                    await self.tts.speak(text, synthesized)
+                    if isinstance(text, tuple):
+                        await self.tts.play_error(text[1])
+                    else:
+                        await self.tts.speak(text, synthesized)
+                except Exception as error:
+                    # One item that cannot be spoken must not stop the queue: everything
+                    # after it would wait forever.
+                    print(f"TTS ERROR: {error}")
                 finally:
                     # Stopped part way, for example by cancel().
                     if not synthesized.done():

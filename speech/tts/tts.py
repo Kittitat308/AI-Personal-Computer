@@ -6,11 +6,8 @@ import unicodedata
 import numpy as np
 import sounddevice as sd
 
-from speech.tts.config import (
-    MAX_CHUNK_CHARACTERS,
-    MIN_CHUNK_CHARACTERS,
-    SAMPLE_RATE,
-)
+from speech.tts import error_sounds
+from speech.tts.config import CHUNK_PAUSE, SAMPLE_RATE
 
 
 class TTSService:
@@ -22,17 +19,21 @@ class TTSService:
             return
 
         started = time.perf_counter()
-        print("กำลังโหลดโมเดลเสียงพูด Wayu Paxa ด้วย CPU...")
+        print("กำลังโหลดโมเดลเสียงพูด MakHam Paradee ด้วย CPU...")
         self._engine = await asyncio.to_thread(self._load_engine)
         print(f"โหลดโมเดลเสียงพูดสำเร็จ: {time.perf_counter() - started:.2f} วินาที")
+        try:
+            await asyncio.to_thread(error_sounds.prepare, self._engine)
+        except Exception as error:
+            print(f"TTS ERROR: เตรียมเสียงแจ้งข้อผิดพลาดไม่สำเร็จ: {error}")
 
     @staticmethod
     def _load_engine():
         # Importing the speech libraries takes several seconds, so it happens
         # here, off the event loop, and only when speech is turned on.
-        from speech.tts.wayu import WayuTTS
+        from speech.tts.paradee import ParadeeTTS
 
-        return WayuTTS()
+        return ParadeeTTS()
 
     async def speak(self, text: str, synthesized: asyncio.Future | None = None) -> bool:
         """``synthesized`` is set once the last chunk is made, before it has
@@ -48,7 +49,10 @@ class TTSService:
             print("\nTTS ERROR:\nระบบเสียงพูดยังไม่ได้เริ่มทำงาน\n")
             return False
 
-        chunks = self.split_text(cleaned_text)
+        chunks = await asyncio.to_thread(self._engine.split, cleaned_text)
+        if not chunks:
+            self._mark(synthesized)
+            return False
         started = time.perf_counter()
         upcoming = asyncio.create_task(asyncio.to_thread(self._engine.synthesize, chunks[0]))
 
@@ -63,6 +67,8 @@ class TTSService:
                         asyncio.to_thread(self._engine.synthesize, chunks[index + 1])
                     )
                 if audio.size:
+                    if index + 1 < len(chunks):
+                        audio = np.concatenate([audio, np.zeros(int(SAMPLE_RATE * CHUNK_PAUSE), dtype=np.float32)])
                     await asyncio.to_thread(self._play_blocking, audio)
             print(f"TTS TOTAL: {time.perf_counter() - started:.2f} s")
             return True
@@ -79,32 +85,20 @@ class TTSService:
         if synthesized is not None and not synthesized.done():
             synthesized.set_result(None)
 
+    async def play_error(self, key: str) -> bool:
+        """Plays a ready-made error message (see error_sounds)."""
+        audio = error_sounds.load(key)
+        if audio is None:
+            return await self.speak(error_sounds.MESSAGES[key])
+        try:
+            await asyncio.to_thread(self._play_blocking, audio)
+            return True
+        except Exception as error:
+            print(f"TTS ERROR: {error}")
+            return False
+
     async def close(self) -> None:
         self._engine = None
-
-    @staticmethod
-    def split_text(text: str) -> list[str]:
-        """Pieces ending at sentence breaks or spaces, none longer than the limit."""
-        pieces = [
-            piece.strip()
-            for piece in re.split(r"(?<=[.!?;:])\s+|\s{2,}", text)
-            if piece.strip()
-        ]
-        chunks: list[str] = []
-        for piece in pieces:
-            while len(piece) > MAX_CHUNK_CHARACTERS:
-                cut = piece.rfind(" ", MIN_CHUNK_CHARACTERS, MAX_CHUNK_CHARACTERS)
-                if cut == -1:
-                    cut = MAX_CHUNK_CHARACTERS
-                chunks.append(piece[:cut].strip())
-                piece = piece[cut:].strip()
-            if not piece:
-                continue
-            if chunks and len(chunks[-1]) < MIN_CHUNK_CHARACTERS:
-                chunks[-1] = f"{chunks[-1]} {piece}"
-            else:
-                chunks.append(piece)
-        return chunks or [text]
 
     @staticmethod
     def clean_text(text: str) -> str:
