@@ -1,8 +1,7 @@
 """Claude CLI creates, changes and fixes skills; the system checks and installs them.
 
-Claude works on draft copies in a temporary folder: every skill, plus the
-translator's word list. When it finishes, the system checks every skill it
-changed or added and the word list. Failed checks go back to Claude in the
+Claude works on draft copies of every skill in a temporary folder. When it
+finishes, the system checks every skill it changed or added. Failed checks go back to Claude in the
 same session, a few times at most. Drafts that pass replace the live skills
 right away; nothing is installed otherwise.
 """

@@ -27,10 +27,9 @@ SKILL_INSTRUCTION_FILE = "skill.md"
 # an already-open terminal or parent process.
 load_dotenv(PROJECT_ROOT / ".env", override=True)
 
-# File name of the model in models/, so trying another model only means
-# changing this one value.
+# The model file in models/ (a LiteRT-LM .litertlm file), so trying another
+# model only means changing this one value.
 LOCAL_MODEL = os.getenv("LOCAL_MODEL", "").strip()
-LLAMA_SERVER_PATH = os.getenv("LLAMA_SERVER_PATH", "").strip()
 # true: answers are spoken. false: no speech, and the voice model is never loaded.
 TTS_ENABLED = os.getenv("TTS_ENABLED", "false").strip().casefold() == "true"
 
@@ -67,19 +66,3 @@ KEEP_SESSION_SKILLS = _names(os.getenv("KEEP_SESSION_SKILLS", "check_email"))
 # Tokens each session may hold (LiteRT-LM max_num_tokens). 8192 costs about
 # 100 MB more than 4096 and lets a kept email session hold several reads.
 MAX_TOKENS = int(os.getenv("MAX_TOKENS", "").strip() or 8192)
-SERVER_HOST = "127.0.0.1"
-SERVER_PORT = int(os.getenv("LLAMA_SERVER_PORT", "8080"))
-# File name in models/ of a Thai-to-English translation model. Chat then picks
-# skills from the English sentence; the worker still gets the user's own words.
-# Empty: no translation.
-TRANSLATE_MODEL = os.getenv("TRANSLATE_MODEL", "").strip()
-TRANSLATE_PORT = int(os.getenv("TRANSLATE_PORT", str(SERVER_PORT + 1)))
-# Tokens of context for each slot (Chat and Worker).
-SLOT_CONTEXT = int(os.getenv("LLAMA_CONTEXT", "4096"))
-# Worker prompt caches, one file per set of skills. They hold only the fixed
-# part of the prompt (tools, worker prompt, skill instructions), never a task.
-SLOT_CACHE_DIR = Path(
-    os.getenv("LLAMA_SLOT_CACHE_DIR", "").strip() or PROJECT_ROOT / "data" / "llama_slot_cache"
-)
-# Upper limit for all cache files together; the least recently used go first.
-SLOT_CACHE_MAX_MB = int(os.getenv("LLAMA_SLOT_CACHE_MAX_MB", "1024"))
