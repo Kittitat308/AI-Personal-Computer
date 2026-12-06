@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 
+import psutil
 from dotenv import load_dotenv
 
 
@@ -32,6 +33,40 @@ LOCAL_MODEL = os.getenv("LOCAL_MODEL", "").strip()
 LLAMA_SERVER_PATH = os.getenv("LLAMA_SERVER_PATH", "").strip()
 # true: answers are spoken. false: no speech, and the voice model is never loaded.
 TTS_ENABLED = os.getenv("TTS_ENABLED", "false").strip().casefold() == "true"
+
+
+def _default_ai_threads() -> int:
+    # Counted on real cores: more AI threads than cores is no faster. With SMT
+    # (Windows PC, 4 cores / 8 threads) all cores, since the spare threads keep
+    # the machine responsive; without it (Raspberry Pi 5) one core stays free.
+    cores = psutil.cpu_count(logical=False) or os.cpu_count() or 1
+    logical = psutil.cpu_count(logical=True) or cores
+    return cores if logical > cores else max(1, cores - 1)
+
+
+AI_THREADS = int(os.getenv("AI_THREADS", "").strip() or _default_ai_threads())
+
+
+def _names(value: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+# true: Chat and Worker see the recent conversation. false: every request
+# stands alone (the earlier design, kept as a switch).
+CHAT_HISTORY = os.getenv("CHAT_HISTORY", "true").strip().casefold() == "true"
+# Turns Chat keeps; its running session is rebuilt once it holds twice this many.
+HISTORY_TURNS = int(os.getenv("HISTORY_TURNS", "").strip() or 6)
+# Turns a Worker reads when its skill takes over from another skill.
+WORKER_HISTORY_TURNS = int(os.getenv("WORKER_HISTORY_TURNS", "").strip() or 2)
+# Skills whose tool results Chat also sees, so it can answer follow-up
+# questions about the data or send them back to that skill.
+RAW_DATA_SKILLS = _names(os.getenv("RAW_DATA_SKILLS", "check_email,check_schedule"))
+# Skills whose Worker session stays open when another skill is used, so it
+# keeps the data it read (it is rebuilt when nearly full).
+KEEP_SESSION_SKILLS = _names(os.getenv("KEEP_SESSION_SKILLS", "check_email"))
+# Tokens each session may hold (LiteRT-LM max_num_tokens). 8192 costs about
+# 100 MB more than 4096 and lets a kept email session hold several reads.
+MAX_TOKENS = int(os.getenv("MAX_TOKENS", "").strip() or 8192)
 SERVER_HOST = "127.0.0.1"
 SERVER_PORT = int(os.getenv("LLAMA_SERVER_PORT", "8080"))
 # File name in models/ of a Thai-to-English translation model. Chat then picks

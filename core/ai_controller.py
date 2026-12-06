@@ -1,32 +1,34 @@
 import asyncio
-import time
 from typing import Callable
 
-from core.chat import ChatAI
-from core.config import LOCAL_MODEL, TRANSLATE_MODEL
-from core.local_ai import LocalAI
+from core.config import LOCAL_MODEL
+from core.litert_ai import LiteRTAI
+from core.schemas import validate_chat_result, validate_task, validate_worker_result
 from core.skill_registry import SkillRegistry
-from core.translator import Translator
-from core.worker import WorkerAI
 
 
 class AIController:
     def __init__(self) -> None:
-        self.local_ai = LocalAI(LOCAL_MODEL)
-        self.translator = Translator(TRANSLATE_MODEL) if TRANSLATE_MODEL else None
         self.registry = SkillRegistry()
-        self.chat = ChatAI(self.local_ai, self.registry.catalog())
-        self.worker = WorkerAI(self.local_ai, self.registry)
+        self.local_ai = LiteRTAI(LOCAL_MODEL, self.registry)
         # Held for a whole request (Chat and its skill) and while the skill
         # builder replaces skills, so no request runs a skill being replaced.
         self.task_lock = asyncio.Lock()
         # Which skills the signed-in user has on; Chat sees only those.
         self.skill_enabled: Callable[[str], bool] = lambda skill_id: True
+        self._turn: dict | None = None  # the request whose skill is still running
 
     def _catalog(self) -> dict[str, str]:
         return {
             skill_id: description
             for skill_id, description in self.registry.catalog().items()
+            if self.skill_enabled(skill_id)
+        }
+
+    def _examples(self) -> dict[str, tuple[str, ...]]:
+        return {
+            skill_id: examples
+            for skill_id, examples in self.registry.examples().items()
             if self.skill_enabled(skill_id)
         }
 
@@ -40,31 +42,29 @@ class AIController:
         return self.local_ai.model_file
 
     async def generate_chat(self, message: str) -> dict:
-        # Skill folders may be added or removed while the system runs.
+        message = message.strip()
+        if not message:
+            raise ValueError("ข้อความต้องไม่ว่าง")
+        # Skill folders may be added or removed while the system runs, and the
+        # user may switch skills on or off; Chat's prompt follows both.
+        await self.local_ai.wait_for_save()
         await self.registry.refresh()
-        catalog = self._catalog()
-        if catalog != self.chat.available_skills:
-            self.chat.update_skills(catalog)
-        translation = None
-        if self.translator:
-            started = time.perf_counter()
-            text = await self.translator.translate(message)
-            translation = {"text": text, "seconds": time.perf_counter() - started}
-        result = await self.chat.generate(message, translation and translation["text"])
-        task = result["task"]
-        if task is not None and translation and translation["text"]:
-            # Each skill chooses whether its worker reads the user's words,
-            # the translation, or both; without a translation it gets Thai.
-            mode = self.registry.definitions[task["skill_id"]].worker_request
-            if mode == "english":
-                task["request"] = translation["text"]
-            elif mode == "both":
-                task["request"] = f"{message} (English: {translation['text']})"
-        return {**result, "translation": translation}
+        await self.local_ai.update_skills(self._catalog(), self._examples())
+        skill, respond = await self.local_ai.choose(message)
+        task = {"skill_id": skill, "request": message} if skill else None
+        result = validate_chat_result({"respond": respond, "task": task}, set(self._catalog()))
+        if task is None:
+            self.local_ai.remember(message, "", [], result["respond"])
+        else:
+            self._turn = {"message": message}
+        return {**result, "translation": None}
 
     async def execute_worker(self, task: dict) -> dict:
         """The result, plus ``request`` (what the skill was given) and ``steps``
         (each tool call and its result), so a wrong answer can be traced."""
+        task = validate_task(task)
+        message = (self._turn or {}).get("message", task["request"])
+        self._turn = None
         steps: list[dict] = []
         record = {"request": task["request"], "steps": steps}
         if self.registry.definitions[task["skill_id"]].type == "action":
@@ -72,30 +72,35 @@ class AIController:
             try:
                 response = await self.registry.run_action(task["skill_id"])
                 steps.append({"action": task["skill_id"], "output": response})
-                return {"status": "success", "response": response, **record}
+                result = {"status": "success", "response": response}
             except asyncio.CancelledError:
                 raise
             except Exception as error:
                 print(f"ACTION ERROR: {error}")
                 steps.append({"action": task["skill_id"], "error": str(error)})
-                return {"status": "failed", "response": "ทำคำสั่งไม่สำเร็จครับ", **record}
+                result = {"status": "failed", "response": "ทำคำสั่งไม่สำเร็จครับ"}
+            self.local_ai.remember(message, task["skill_id"], [], result["response"])
+            return {**result, **record}
         try:
-            return {**await self.worker.execute(task, steps), **record}
+            result, worker_steps = await self.local_ai.execute(task, self.registry.call_tool)
         except Exception as error:
             # The steps taken before the error are what explains it.
             error.worker_record = record
             raise
+        steps.extend(worker_steps)
+        result = validate_worker_result(result)
+        self.local_ai.remember(message, task["skill_id"], worker_steps, result["response"])
+        return {**result, **record}
+
+    async def forget_conversation(self) -> None:
+        """Another user signed in (or nobody is): nothing of the last conversation may carry over."""
+        await self.local_ai.reset_history()
 
     async def start(self) -> None:
-        await self.local_ai.warm_up(self.chat.system_prompt, self.worker.system_prompt)
-        if self.translator:
-            # The first request loads the model's weights into memory.
-            await self.translator.translate("สวัสดี")
+        await self.local_ai.start(self._catalog(), self._examples())
 
     async def close(self) -> None:
         try:
             await self.local_ai.close()
-            if self.translator:
-                await self.translator.close()
         finally:
             await self.registry.close()

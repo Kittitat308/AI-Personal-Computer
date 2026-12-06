@@ -13,6 +13,8 @@ speech/stt/whisper/whisper-server
 speech/stt/zipformer/*.onnx
 speech/tts/model/*.onnx
 models/*.gguf
+models/*.litertlm
+models/*.xnnpack_cache
 data/*
 !data/.gitkeep
 bin/

@@ -73,8 +73,6 @@ async def main() -> None:
             *([audio_queue.start()] if audio_queue else []),
         )
         print(f"\nLocal AI: {controller.model_file}")
-        if controller.translator:
-            print(f"แปลภาษา: {controller.translator.model_file}")
         print(f"พร้อมใช้งาน: {time.perf_counter() - started:.2f} วินาที")
         if has_microphone:
             print("กด Enter เพื่อเริ่มพูด และกด Enter อีกครั้งเพื่อหยุด (หรือพิมพ์ข้อความแทนการพูด)")

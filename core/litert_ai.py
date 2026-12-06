@@ -1,0 +1,692 @@
+"""Chat and Worker on LiteRT-LM's Session API (Gemma 4 E2B, in this process).
+
+Choices with a fixed set of answers (which skill, call a tool or answer, which
+tool) are made by scoring the possible next tokens; only tool arguments and
+Thai answers are generated. Every prompt part that does not change is read
+once into a cached session, and each request continues a clone of it.
+
+With history on, Chat keeps a running session of the recent turns, including
+the data that read-only skills returned, and saves each finished turn in the
+background while the answer is spoken. A Worker keeps its session while its
+skill is used again; the email skill's session is parked rather than closed.
+"""
+import asyncio
+import json
+import re
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import Any, Awaitable, Callable
+
+import litert_lm as L
+
+from core.config import (
+    AI_THREADS,
+    CHAT_HISTORY,
+    HISTORY_TURNS,
+    KEEP_SESSION_SKILLS,
+    MAX_TOKENS,
+    MODEL_DIR,
+    PROMPT_DIR,
+    RAW_DATA_SKILLS,
+    WORKER_HISTORY_TURNS,
+)
+
+ToolCallback = Callable[[Any, dict[str, Any]], Awaitable[dict[str, Any]]]
+
+MAX_ROUNDS = 6
+Q = '<|"|>'  # Gemma's string quote inside tool calls
+USER_PART = "<|turn>user\n{text}<turn|>\n<|turn>model\n"
+CHAT_PREFIX = '{"skill_id":'
+# One read over 1024 tokens keeps about 0.55 GB more memory for good, so long
+# text is read in parts under this many tokens.
+READ_LIMIT = 900
+# Characters of a tool result and of a spoken reply kept in history.
+RESULT_CHARS = 1500
+REPLY_CHARS = 200
+# Tokens kept free in Chat's session for one more turn (its tool data is clipped to
+# RESULT_CHARS), and in a Worker session for one more full tool result: a real Gmail
+# read is up to 3 emails of 2,000 characters, about 3,000 tokens.
+NEXT_TURN_ROOM = 1500
+WORKER_TURN_ROOM = 3500
+FAILED_RESPONSE = "ทำคำสั่งไม่สำเร็จครับ"
+
+
+class _Declaration(L.Tool):
+    """Only used to have LiteRT-LM render a tool declaration in Gemma's format."""
+
+    def __init__(self, tool):
+        self.tool = tool
+
+    def get_tool_description(self) -> dict[str, Any]:
+        return {"type": "function", "function": {"name": self.tool.name, "description": self.tool.description,
+                                                 "parameters": self.tool.input_schema}}
+
+    def execute(self, param):
+        raise RuntimeError("not called")
+
+
+def parse_arguments(text: str) -> dict[str, Any]:
+    """Gemma's tool-call arguments, such as period:<|"|>today<|"|>,count:3, as a dict."""
+    out: dict[str, Any] = {}
+    i = 0
+    while i < len(text):
+        match = re.match(r"\s*,?\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", text[i:])
+        if not match:
+            break
+        key = match.group(1)
+        i += match.end()
+        if text.startswith(Q, i):
+            end = text.index(Q, i + len(Q))
+            out[key] = text[i + len(Q):end]
+            i = end + len(Q)
+        else:
+            value = re.match(r"[^,}]*", text[i:]).group(0).strip()
+            i += len(value)
+            try:
+                out[key] = json.loads(value) if value else None
+            except json.JSONDecodeError:
+                out[key] = value  # an unquoted word such as latest; check_arguments decides
+    return out
+
+
+def check_arguments(arguments: dict[str, Any], schema: dict[str, Any]) -> str | None:
+    """A problem with the arguments, or None."""
+    properties = schema.get("properties", {})
+    for name in schema.get("required", []):
+        if name not in arguments:
+            return f"missing {name}"
+    # Arguments the tool does not have are left out, as an MCP server would ignore them.
+    for name in [n for n in arguments if n not in properties]:
+        del arguments[name]
+    for name, value in arguments.items():
+        spec = properties[name]
+        allowed = spec.get("enum")
+        if allowed and value not in allowed:
+            return f"{name} must be one of {allowed}"
+        kind = spec.get("type")
+        if kind == "boolean" and isinstance(value, str):
+            arguments[name] = value.lower() == "true"
+        if kind == "string" and not isinstance(value, str):
+            arguments[name] = str(value)
+    return None
+
+
+def tool_payload(output: dict[str, Any]) -> Any:
+    structured = output.get("structuredContent") or output.get("structured_content")
+    if structured is not None:
+        return structured["result"] if isinstance(structured, dict) and set(structured) == {"result"} else structured
+    for item in output.get("content", []):
+        if item.get("type") == "text":
+            try:
+                return json.loads(item.get("text", ""))
+            except (TypeError, json.JSONDecodeError):
+                return item.get("text", "")
+    return output
+
+
+def render_value(value: Any) -> str:
+    """A tool result in Gemma's object syntax (keys bare, strings in <|"|>)."""
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{k}:{render_value(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(render_value(v) for v in value) + "]"
+    if isinstance(value, str):
+        return f"{Q}{value}{Q}"
+    return json.dumps(value)
+
+
+def clip(text: str, limit: int = REPLY_CHARS) -> str:
+    return text[:limit]
+
+
+class LazySession:
+    """A session whose new text is queued and read in one call right before the
+    model must score or generate: every read costs a fixed minimum."""
+
+    def __init__(self, session, split):
+        self.session = session
+        self.split = split  # text -> parts each under READ_LIMIT tokens
+        self.pending: list[str] = []
+        self.chars = 0  # everything read or generated, to tell when it is nearly full
+
+    def add(self, text: str) -> None:
+        if text:
+            self.pending.append(text)
+
+    def flush(self) -> None:
+        if self.pending:
+            text = "".join(self.pending)
+            for part in self.split(text):  # a long tool result is read in parts (memory)
+                self.session.run_prefill([part])
+            self.pending = []
+            self.chars += len(text)
+
+    def score(self, heads: list[str]) -> list[float]:
+        self.flush()
+        probe = self.session.clone()  # a session cannot read again after scoring
+        scores = probe.run_text_scoring(heads).scores
+        probe.close()
+        return scores
+
+    def decode(self) -> str:
+        self.flush()
+        text = self.session.run_decode().texts[0]
+        self.chars += len(text)
+        return text
+
+    def nearly_full(self, prompt_tokens: int, extra: str = "") -> bool:
+        """Too full for `extra` (text still to be read) plus one more long tool result.
+        About two characters of Thai text per token."""
+        used = prompt_tokens + (self.chars + sum(map(len, self.pending)) + len(extra)) / 2
+        return used + WORKER_TURN_ROOM > MAX_TOKENS
+
+    def close(self) -> None:
+        self.session.close()
+
+
+class LiteRTAI:
+    def __init__(self, model_file: str, registry) -> None:
+        self.model_file = model_file
+        self.registry = registry
+        self.engine: L.Engine | None = None
+        self.chat_rules = (PROMPT_DIR / "chat_rules.md").read_text(encoding="utf-8").strip()
+        self.chat_base_prompt = (PROMPT_DIR / "chat.md").read_text(encoding="utf-8").strip()
+        self.worker_prompt = (PROMPT_DIR / "worker.md").read_text(encoding="utf-8").strip()
+        self.skills: dict[str, str] = {}
+        self.chat_base = None
+        self.choice_tokens: dict[str, list[str]] = {}
+        # skill -> (session, tools, prompt tokens, the skill's code version when it was made)
+        self.bases: dict[str, tuple[Any, list, int, Any]] = {}
+        # History mode.
+        self.history: list[dict[str, Any]] = []
+        self.chat_conv = None
+        self.chat_conv_turns = 0
+        self.turn_count = 0  # turns recorded so far (each history entry keeps its number "n")
+        self.chat_conv_tokens = 0
+        self.chat_prompt_tokens = 0
+        self.active: dict[str, Any] = {"skill": None, "session": None, "turns": 0}
+        self.kept: dict[str, dict[str, Any]] = {}
+        self.background = ThreadPoolExecutor(1)
+        # Chat runs in worker threads; a request stopped half way leaves its thread running,
+        # so the next request's Chat waits for it instead of using the model at the same time.
+        self.chat_lock = threading.RLock()
+        self.pending_save: Future | None = None
+
+    # ---- start and prompts ----
+
+    def _session(self, max_output_tokens: int):
+        return self.engine.create_session(apply_prompt_template=False,
+                                          sampler_config=L.SamplerConfig(temperature=0.0, top_k=1),
+                                          max_output_tokens=max_output_tokens)
+
+    def _parts(self, text: str) -> list[str]:
+        """The text as it is when short; otherwise cut after a space, comma or line break into
+        parts under READ_LIMIT tokens, so one read never goes over 1024 tokens."""
+        if len(self.engine.tokenize(text)) <= READ_LIMIT:
+            return [text]
+        parts, chunk = [], ""
+        for piece in re.split(r"(?<=[ ,\n])", text):
+            if chunk and len(self.engine.tokenize(chunk + piece)) > READ_LIMIT:
+                parts.append(chunk)
+                chunk = piece
+            else:
+                chunk += piece
+        if chunk:
+            parts.append(chunk)
+        return parts
+
+    def _read_in_parts(self, session, text: str) -> None:
+        """Paragraphs grouped into reads under READ_LIMIT tokens."""
+        chunk = ""
+        for paragraph in text.split("\n\n"):
+            joined = f"{chunk}\n\n{paragraph}" if chunk else paragraph
+            if chunk and len(self.engine.tokenize(joined)) > READ_LIMIT:
+                session.run_prefill([chunk + "\n\n"])
+                chunk = paragraph
+            else:
+                chunk = joined
+        if chunk:
+            session.run_prefill([chunk])
+
+    def _load(self) -> None:
+        path = MODEL_DIR / self.model_file
+        if not path.is_file():
+            raise FileNotFoundError(f"ไม่พบโมเดล {path}")
+        self.engine = L.Engine(str(path), L.Backend.CPU(thread_count=AI_THREADS),
+                               max_num_tokens=MAX_TOKENS, cache_dir=str(path.parent))
+
+    def _build_chat(self) -> None:
+        with self.chat_lock:
+            self._build_chat_locked()
+
+    def _build_chat_locked(self) -> None:
+        catalog = "\n".join(f"- `{k}`: {v}" for k, v in self.skills.items()) or "- No skills are currently available."
+        examples = "\n\n".join(f'User: {text}\n{{"skill_id": "{skill}", "respond": ""}}'
+                               for skill, texts in self.examples.items() for text in texts)
+        system = (self.chat_base_prompt
+                  + "\n\n## Runtime output contract\n\nReturn exactly one JSON object with `skill_id` and `respond`. "
+                    "For conversation, return an empty `skill_id`. For an action, return the one skill ID that does it."
+                  + "\n\n## Available skills\n\n" + catalog
+                  + ("\n\n## Skill examples\n\n" + examples if examples else "")
+                  + "\n\n" + self.chat_rules)
+        if self.chat_base is not None:
+            self.chat_base.close()
+        self.chat_base = self._session(120)
+        self._read_in_parts(self.chat_base, f"<|turn>system\n{system}<turn|>\n")
+        self.chat_prompt_tokens = len(self.engine.tokenize(f"<|turn>system\n{system}<turn|>\n"))
+        choices = [*sorted(self.skills), ""]
+        self.choice_tokens = {c: [self.engine.detokenize([i]) for i in self.engine.tokenize(f' "{c}", "respond": "')]
+                              for c in choices}
+        # A new prompt makes the running conversation session stale; it is rebuilt from history.
+        if self.chat_conv is not None:
+            self.chat_conv.close()
+            self.chat_conv = None
+
+    async def start(self, skills: dict[str, str], examples: dict[str, tuple[str, ...]]) -> None:
+        self.skills, self.examples = skills, examples
+        await asyncio.to_thread(self._load)
+        await asyncio.to_thread(self._build_chat)
+        for skill_id in skills:
+            if not self._has_worker(skill_id):
+                continue
+            try:
+                await self._worker_base(skill_id)
+            except Exception as error:
+                # One broken skill must not stop the system: the others work, and this one is
+                # tried again on its next request (so a repaired skill works without a restart).
+                print(f"Skill {skill_id} ยังใช้งานไม่ได้: {error}", flush=True)
+        await asyncio.to_thread(self._warm_up)
+
+    def _warm_up(self) -> None:
+        """The first read, score and generation are each slower (1.5-2.6 s measured), so one of
+        each runs at start on copies of the cached sessions, which are then thrown away: nothing
+        reaches the history or the sessions requests use."""
+        probe = self.chat_base.clone()
+        probe.run_prefill([USER_PART.format(text="สวัสดีครับ") + CHAT_PREFIX])
+        scorer = probe.clone()
+        scorer.run_text_scoring([" ", "ส"])
+        scorer.close()
+        # Like a real reply: the chosen text is read, then the answer generated.
+        probe.run_prefill([' "", "respond": "'])
+        probe.run_decode()
+        probe.close()
+        for base, *_ in self.bases.values():
+            probe = base.clone()
+            probe.run_prefill([USER_PART.format(text="สวัสดีครับ") + "<|tool_call>call:"])
+            scorer = probe.clone()
+            scorer.run_text_scoring([" ", "a"])
+            scorer.close()
+            probe.close()
+
+    async def update_skills(self, skills: dict[str, str], examples: dict[str, tuple[str, ...]]) -> None:
+        """A skill was added, changed or removed. Chat's prompt lists every skill, so it is read
+        again; a Worker's cached prompt is dropped only for a skill that is gone or whose code
+        changed (its tools may differ). A new skill's cache is made on its first use."""
+        if (skills, examples) != (self.skills, self.examples):
+            # Only what Chat's prompt shows (the skills, their descriptions and examples) makes
+            # it read the prompt again; a code change in a skill does not.
+            self.skills, self.examples = skills, examples
+            await asyncio.to_thread(self._build_chat)
+            if CHAT_HISTORY and self.history:
+                await asyncio.to_thread(self._rebuild_chat)  # keep the conversation across the change
+        for skill_id in list(self.bases):
+            if self._base_key(skill_id) != self.bases[skill_id][3]:
+                self._drop_worker(skill_id)
+
+    def _has_worker(self, skill_id: str) -> bool:
+        """An action skill runs its action.py with no worker, so it has no cached prompt."""
+        definition = self.registry.definitions.get(skill_id)
+        return definition is not None and getattr(definition, "type", "worker") != "action"
+
+    async def reset_history(self) -> None:
+        """Forgets the conversation (another user signed in): Chat's session, every Worker
+        session and the history. The cached prompts stay."""
+        await self.wait_for_save()
+        self.history.clear()
+        if self.chat_conv is not None:
+            self.chat_conv.close()
+            self.chat_conv = None
+        self.chat_conv_turns = self.chat_conv_tokens = 0
+        if self.active["session"] is not None:
+            self.active["session"].close()
+        self.active.update(skill=None, session=None, turns=0)
+        for entry in self.kept.values():
+            entry["session"].close()
+        self.kept.clear()
+
+    def _base_key(self, skill_id: str):
+        """What a Worker's cached prompt was made from: the skill's code and its skill.md (read
+        fresh each time, so an edited skill.md is used from the next request on)."""
+        definition = self.registry.definitions.get(skill_id)
+        if definition is None:
+            return None
+        try:
+            instructions = definition.instructions
+        except OSError:
+            instructions = None
+        return definition.code_version, definition.uses, instructions
+
+    def _drop_worker(self, skill_id: str) -> None:
+        self.bases.pop(skill_id)[0].close()
+        if self.active["skill"] == skill_id:
+            self.active["session"].close()
+            self.active.update(skill=None, session=None, turns=0)
+        entry = self.kept.pop(skill_id, None)
+        if entry:
+            entry["session"].close()
+
+    async def _worker_base(self, skill_id: str):
+        if skill_id in self.bases:
+            if self.bases[skill_id][3] == self._base_key(skill_id):
+                return self.bases[skill_id]
+            self._drop_worker(skill_id)  # skill.md or the code changed: make it again
+        definitions = self.registry.resolve([skill_id])
+        await self.registry.start_runtimes(definitions)
+        tools = await self.registry.list_tools(definitions)
+        if not tools:
+            raise RuntimeError("The selected skill has no tools")
+        key = self._base_key(skill_id)
+        system = (f"{self.worker_prompt}\n\nSelected skill instructions:\n\n"
+                  f"## Skill: {skill_id}\n\n{key[2]}")
+
+        def build():
+            # LiteRT-LM renders the declarations; the system turn is everything before the user turn.
+            renderer = self.engine.create_conversation(
+                system_message=system, tools=[_Declaration(t) for t in tools],
+                thinking_config=L.ThinkingConfig(enable_thinking=False), automatic_tool_calling=False)
+            system_turn = renderer.render_message_to_string("X").split("<|turn>user", 1)[0]
+            renderer.close()
+            session = self._session(160)
+            self._read_in_parts(session, system_turn)
+            return session, len(self.engine.tokenize(system_turn))
+
+        session, prompt_tokens = await asyncio.to_thread(build)
+        self.bases[skill_id] = (session, tools, prompt_tokens, key)
+        return self.bases[skill_id]
+
+    # ---- Chat ----
+
+    def _chat_turn_text(self, turn: dict, with_data: bool = True) -> str:
+        data = ""
+        if with_data and turn["skill"] in RAW_DATA_SKILLS and turn["result"] is not None:
+            data = (f"{turn['skill']} read (answer from this if it contains the answer; otherwise choose "
+                    f"{turn['skill']}): " + json.dumps(turn["result"], ensure_ascii=False)[:RESULT_CHARS] + "\n")
+        reply = json.dumps({"skill_id": turn["skill"], "respond": clip(turn["reply"]).replace('"', "'")},
+                           ensure_ascii=False)
+        return USER_PART.format(text=turn["user"]) + data + reply + "<turn|>\n"
+
+    def _rebuild_chat(self) -> None:
+        with self.chat_lock:
+            self._rebuild_chat_locked()
+
+    def _rebuild_chat_locked(self) -> None:
+        """A fresh running session from the cached prompt and the last turns. Only each skill's
+        newest data is read: an older result of the same skill is out of date."""
+        if self.chat_conv is not None:
+            self.chat_conv.close()
+        self.chat_conv = self.chat_base.clone()
+        window = self.history[-HISTORY_TURNS:]
+        newest = {turn["skill"]: i for i, turn in enumerate(window)}
+        chunk = ""
+        for i, turn in enumerate(window):
+            text = self._chat_turn_text(turn, newest[turn["skill"]] == i)
+            if chunk and len(self.engine.tokenize(chunk + text)) > READ_LIMIT:
+                self.chat_conv.run_prefill([chunk])
+                chunk = text
+            else:
+                chunk += text
+        if chunk:
+            self.chat_conv.run_prefill([chunk])
+        self.chat_conv_turns = len(window)
+        self.chat_conv_tokens = self.chat_prompt_tokens + sum(
+            len(self.engine.tokenize(self._chat_turn_text(turn, newest[turn["skill"]] == i)))
+            for i, turn in enumerate(window))
+
+    def _save_turn(self) -> None:
+        with self.chat_lock:
+            self._save_turn_locked()
+
+    def _save_turn_locked(self) -> None:
+        """Adds the newest turn to Chat's running session (run in the background). It is rebuilt
+        from the last turns when it holds twice that many, or before it would get too full for
+        one more turn and request (long tool results fill it faster)."""
+        turn = self._chat_turn_text(self.history[-1])
+        tokens = len(self.engine.tokenize(turn))
+        if (self.chat_conv is None or self.chat_conv_turns >= 2 * HISTORY_TURNS
+                or self.chat_conv_tokens + tokens + NEXT_TURN_ROOM > MAX_TOKENS):
+            self._rebuild_chat()
+        else:
+            self.chat_conv.run_prefill([turn])
+            self.chat_conv_turns += 1
+            self.chat_conv_tokens += tokens
+
+    def _choose_skill(self, message: str) -> tuple[str, str]:
+        with self.chat_lock:
+            return self._choose_skill_locked(message)
+
+    def _choose_skill_locked(self, message: str) -> tuple[str, str]:
+        session = (self.chat_conv or self.chat_base).clone()
+        try:
+            session.run_prefill([USER_PART.format(text=message) + CHAT_PREFIX])
+            remaining = {c: list(t) for c, t in self.choice_tokens.items()}
+            pending: list[str] = []
+            while len(remaining) > 1:
+                heads = sorted({t[0] for t in remaining.values()})
+                if len(heads) == 1:
+                    best = heads[0]
+                else:
+                    if pending:
+                        session.run_prefill(["".join(pending)])
+                        pending = []
+                    probe = session.clone()
+                    scores = probe.run_text_scoring(heads).scores
+                    probe.close()
+                    best = heads[max(range(len(heads)), key=lambda i: scores[i])]
+                pending.append(best)
+                remaining = {c: t[1:] for c, t in remaining.items() if t[0] == best}
+            skill, rest = next(iter(remaining.items()))
+            respond = ""
+            if skill == "":
+                session.run_prefill(["".join(pending + rest)])
+                respond = session.run_decode().texts[0].split('"', 1)[0]
+            return skill, respond.strip()
+        finally:
+            session.close()
+
+    async def wait_for_save(self) -> None:
+        if self.pending_save is None:
+            return
+        save, self.pending_save = self.pending_save, None
+        try:
+            await asyncio.wrap_future(save)
+        except Exception:
+            # A failed save leaves Chat's session unknown; it is rebuilt from history.
+            if self.chat_conv is not None:
+                self.chat_conv.close()
+                self.chat_conv = None
+            if CHAT_HISTORY and self.history:
+                await asyncio.to_thread(self._rebuild_chat)
+
+    async def choose(self, message: str) -> tuple[str, str]:
+        await self.wait_for_save()
+        return await asyncio.to_thread(self._choose_skill, message)
+
+    def remember(self, user: str, skill: str, steps: list[dict], reply: str) -> None:
+        """Records a finished turn; Chat's session reads it in the background while the answer is spoken."""
+        if not CHAT_HISTORY:
+            return
+        calls = [(s["tool"], s.get("arguments", {})) for s in steps if "tool" in s]
+        results = [s.get("result") for s in steps if "tool" in s]
+        # Each turn keeps its number: old turns are dropped from the list, so a position in it
+        # would shift, but a parked Worker session remembers the last number it saw.
+        self.turn_count += 1
+        self.history.append({"n": self.turn_count, "user": user, "skill": skill, "calls": calls,
+                             "result": results[-1] if results else None, "reply": reply})
+        del self.history[:-2 * HISTORY_TURNS]
+        self.pending_save = self.background.submit(self._save_turn)
+
+    # ---- Worker ----
+
+    def _choose(self, session: LazySession, options: list[str]) -> str:
+        """The most likely of several continuations, scoring only where they differ.
+        The chosen text is queued, not read."""
+        tokens = {o: [self.engine.detokenize([i]) for i in self.engine.tokenize(o)] for o in options}
+        remaining = dict(tokens)
+        while len(remaining) > 1:
+            heads = sorted({t[0] for t in remaining.values()})
+            if len(heads) == 1:
+                best = heads[0]
+            else:
+                scores = session.score(heads)
+                best = heads[max(range(len(heads)), key=lambda i: scores[i])]
+            session.add(best)
+            remaining = {o: t[1:] for o, t in remaining.items() if t[0] == best}
+        option, rest = next(iter(remaining.items()))
+        session.add("".join(rest))
+        return option
+
+    def _worker_context(self, skill: str) -> str:
+        """Compact history for a Worker whose skill takes over: the raw last result only if it
+        is this skill's own."""
+        turns = self.history[-min(HISTORY_TURNS, WORKER_HISTORY_TURNS):]
+        if not turns:
+            return ""
+        lines = ["Earlier conversation (oldest first), for context only:"]
+        for i, turn in enumerate(turns):
+            lines.append(f"User: {turn['user']}")
+            for name, args in turn["calls"]:
+                lines.append(f"System called: {name}({json.dumps(args, ensure_ascii=False)})")
+            if i == len(turns) - 1 and turn["skill"] == skill and turn["result"] is not None:
+                lines.append(f"Tool result: {json.dumps(turn['result'], ensure_ascii=False)[:RESULT_CHARS]}")
+            lines.append(f"System said: {clip(turn['reply'])}")
+        return "\n".join(lines) + "\n\n"
+
+    async def _run_worker(self, task: dict, session: LazySession, tools: list, context: str,
+                          fresh: bool, call_tool: ToolCallback, steps: list) -> dict:
+        by_name = {t.name: t for t in tools}
+        session.add(f"<|turn>user\n{context}User's request (their own words): {task['request']}\n\n"
+                    "Complete this request now by calling the supplied tool that does it. Never answer "
+                    "from your own knowledge; information about the user comes only from a tool result."
+                    "<turn|>\n<|turn>model\n")
+        used_tool = False
+        for round_index in range(MAX_ROUNDS):
+            # A fresh session has nothing to answer from yet, so its first step is always a tool
+            # call; with one tool even the name is known. Skipping those choices saves reads.
+            if fresh and round_index == 0:
+                session.add("<|tool_call>call:")
+                action = "<|tool_call>call:"
+            else:
+                action = self._choose(session, ["<|tool_call>call:", '{"status":'])
+            if action != "<|tool_call>call:":
+                break
+            if fresh and round_index == 0 and len(by_name) == 1:
+                name = next(iter(by_name))
+                session.add(f"{name}{{")
+            else:
+                name = self._choose(session, [f"{t}{{" for t in by_name])[:-1]
+            tool = by_name[name]
+            generated = session.decode()
+            arg_text = generated.split("}<tool_call|>", 1)[0].split("<tool_call|>", 1)[0].rstrip("}")
+            arguments = parse_arguments(arg_text)
+            problem = check_arguments(arguments, tool.input_schema)
+            if problem:
+                steps.append({"tool": name, "arguments": arguments, "error": f"bad arguments: {problem}"})
+                return {"status": "failed", "response": FAILED_RESPONSE, "tail": "<turn|>\n"}
+            output = await call_tool(tool, arguments)
+            payload = tool_payload(output)
+            failed = bool(output.get("isError"))
+            steps.append({"tool": name, "arguments": arguments, "result": payload, "error": failed})
+            used_tool = True
+            # A tool that finished the task gives the spoken answer itself; "failed" in it
+            # (no internet, unknown place) only sets the status.
+            if (not failed and not tool.read_only and isinstance(payload, dict)
+                    and isinstance(payload.get("response"), str) and payload["response"].strip()):
+                response = payload["response"].strip()
+                status = "failed" if payload.get("failed") else "success"
+                tail = (f"<|tool_response>response:{name}{render_value(payload)}<tool_response|>"
+                        + json.dumps({"status": status, "response": response}, ensure_ascii=False) + "<turn|>\n")
+                return {"status": status, "response": response, "tail": tail}
+            session.add(f"<|tool_response>response:{name}"
+                        f"{render_value(payload if isinstance(payload, dict) else {'result': payload})}"
+                        "<tool_response|>")
+            # Only a tool that reads state leads to another tool.
+            if not tool.read_only:
+                session.add('{"status":')
+                break
+        else:
+            session.add('{"status":')
+        # Status comes from the tool results, not the model. Answering with no tool call is a
+        # success only when the session already holds earlier results to answer from.
+        errored = any(s.get("error") for s in steps if "tool" in s)
+        status = "failed" if errored or (not used_tool and fresh) else "success"
+        session.add(f' "{status}", "response": "')
+        response = session.decode().split('"', 1)[0].strip()
+        return {"status": status, "response": response or FAILED_RESPONSE, "tail": "<turn|>\n"}
+
+    async def execute(self, task: dict, call_tool: ToolCallback) -> tuple[dict, list]:
+        """Runs one task; returns the result and the steps (tool calls and their results)."""
+        skill = task["skill_id"]
+        base, tools, prompt_tokens, _ = await self._worker_base(skill)
+        steps: list[dict] = []
+        if not CHAT_HISTORY:
+            session = LazySession(base.clone(), self._parts)
+            try:
+                out = await self._run_worker(task, session, tools, "", True, call_tool, steps)
+            finally:
+                session.close()
+            out.pop("tail", None)
+            return out, steps
+
+        active, keep = self.active, skill in KEEP_SESSION_SKILLS
+        if (active["skill"] == skill and (keep or active["turns"] < HISTORY_TURNS)
+                and not (keep and active["session"].nearly_full(prompt_tokens))):
+            session, context, fresh = active["session"], "", False
+        else:
+            if active["session"] is not None:
+                if active["skill"] in KEEP_SESSION_SKILLS:
+                    # Parked, not closed: it keeps its data for when this skill comes back.
+                    self.kept[active["skill"]] = {"session": active["session"], "seen": self.turn_count}
+                else:
+                    active["session"].close()
+            entry = self.kept.pop(skill, None)
+            context = ""
+            if entry is not None:
+                # Back to a parked session: it reads only the turns it missed, with the new request.
+                missed = [t for t in self.history if t["n"] > entry["seen"]]
+                lines = [f"User: {t['user']}\nSystem said: {clip(t['reply'])}" for t in missed]
+                context = ("While you were away (other skills, oldest first):\n" + "\n".join(lines) + "\n\n"
+                           if missed else "")
+                if entry["session"].nearly_full(prompt_tokens, context):
+                    entry["session"].close()
+                    entry = None
+            if entry is not None:
+                session, fresh = entry["session"], False
+            else:
+                session, context, fresh = LazySession(base.clone(), self._parts), self._worker_context(skill), True
+            active.update(skill=skill, session=session, turns=0)
+        try:
+            out = await self._run_worker(task, session, tools, context, fresh, call_tool, steps)
+        except BaseException:
+            # A half-finished turn must not be continued: the next request starts afresh.
+            session.close()
+            active.update(skill=None, session=None, turns=0)
+            raise
+        session.add(out.pop("tail", "<turn|>\n"))  # read together with the next request
+        active["turns"] += 1
+        return out, steps
+
+    async def close(self) -> None:
+        await self.wait_for_save()
+        self.background.shutdown(wait=True)
+        for entry in self.kept.values():
+            entry["session"].close()
+        if self.active["session"] is not None:
+            self.active["session"].close()
+        for session, *_ in self.bases.values():
+            session.close()
+        if self.chat_conv is not None:
+            self.chat_conv.close()
+        if self.chat_base is not None:
+            self.chat_base.close()
+        self.engine = None

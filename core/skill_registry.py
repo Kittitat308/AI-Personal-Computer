@@ -65,6 +65,8 @@ class SkillDefinition:
     # "worker": the worker calls the skill's tools. "action": action.py runs
     # straight away.
     type: str = "worker"
+    # Short requests that pick this skill (skill.json "examples"), shown to Chat.
+    examples: tuple[str, ...] = ()
 
     @property
     def instructions(self) -> str:
@@ -284,6 +286,7 @@ def scan_skills(root: Path = SKILL_DIR) -> dict[str, SkillDefinition]:
             uses=tuple(uses),
             worker_request=worker_request,
             type=skill_type,
+            examples=tuple(item.strip() for item in data.get("examples", []) if isinstance(item, str) and item.strip()),
         )
     return definitions
 
@@ -403,6 +406,10 @@ class SkillRegistry:
     def catalog(self) -> dict[str, str]:
         """What Chat sees of each skill: its description."""
         return {key: value.description for key, value in self.definitions.items()}
+
+    def examples(self) -> dict[str, tuple[str, ...]]:
+        """Each skill's example requests, shown to Chat."""
+        return {key: value.examples for key, value in self.definitions.items()}
 
     def resolve(self, skill_ids: list[str]) -> list[SkillDefinition]:
         unknown = [item for item in skill_ids if item not in self.definitions]
