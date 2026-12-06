@@ -11,5 +11,5 @@ TOKENS_PATH = MODEL_DIR / "tokens.txt"
 
 SAMPLE_RATE = 16_000
 FEATURE_DIM = 80
-NUM_THREADS = 2
+NUM_THREADS = 1  # speech arrives in short pieces; one thread keeps up
 CHANNELS = 1
