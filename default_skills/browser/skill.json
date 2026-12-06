@@ -1,7 +1,16 @@
 {
-  "description": "Opens websites and closes the browser the system controls. Any request to open a website must use this skill only, such as open YouTube, open Gmail, open Facebook, open the calendar, open Google Calendar, open Google.",
+  "description": "Opens or closes a website by name: YouTube, Gmail (email inbox), Facebook, Netflix, Google, Google Calendar. Not for playing a named song or clip, or reading emails.",
   "uses": [
     "chromium"
   ],
-  "worker_request": "both"
+  "examples": [
+    "เปิดยูทูป",
+    "เข้ายูทูป",
+    "เปิดเว็บเมล",
+    "เข้าจีเมล",
+    "เปิดเฟซบุ๊ก",
+    "เปิดเน็ตฟลิกซ์",
+    "เปิดเว็บปฏิทิน",
+    "ปิดเว็บ"
+  ]
 }

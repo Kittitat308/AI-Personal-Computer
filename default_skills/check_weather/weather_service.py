@@ -49,16 +49,16 @@ def read_weather(place: str, period: str) -> dict:
     try:
         return _read_weather(place, period)
     except (URLError, TimeoutError):
-        return {"period": period, "response": OFFLINE_RESPONSE}
+        return {"period": period, "response": OFFLINE_RESPONSE, "failed": True}
 
 
 def _read_weather(place: str, period: str) -> dict:
     place = place.strip() or ip_city()
     if not place:
-        return {"period": period, "response": "ต้องการดูอากาศที่ไหนครับ"}
+        return {"period": period, "response": "ต้องการดูอากาศที่ไหนครับ", "failed": True}
     found = find_place(place)
     if found is None:
-        return {"period": period, "response": f"ไม่พบสถานที่ชื่อ {place} ครับ"}
+        return {"period": period, "response": f"ไม่พบสถานที่ชื่อ {place} ครับ", "failed": True}
 
     today = datetime.now(ZoneInfo(LOCAL_TIMEZONE)).date()
     if period in {"now", "today"}:

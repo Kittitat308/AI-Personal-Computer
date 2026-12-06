@@ -1,3 +1,9 @@
 {
-  "description": "Answers questions about the weather, rain, and temperature in a place, such as อากาศที่เชียงรายเป็นยังไง, พรุ่งนี้ฝนจะตกไหม, ตอนนี้ร้อนไหม, สัปดาห์นี้อากาศดีไหม."
+  "description": "Gets the forecast: weather, rain, temperature, umbrella.",
+  "examples": [
+    "เช็คอากาศ",
+    "ดูอากาศ",
+    "ดูพยากรณ์อากาศ",
+    "ฝนตกไหม"
+  ]
 }

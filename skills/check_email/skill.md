@@ -7,8 +7,9 @@
 
 ## Tool usage
 
-- `period`:
-  - `latest` for ล่าสุด (the newest email), or when the request gives no time.
+- `period` is required in every call. Never leave it out:
+  - `latest` for ล่าสุด (the newest email), and whenever the request gives no time,
+    such as มีเมลที่ยังไม่ได้อ่านไหม → `period`: latest, `unread_only`: true.
   - `today` for วันนี้.
   - `yesterday` for เมื่อวาน.
   - `this_week` for สัปดาห์นี้ or อาทิตย์นี้.

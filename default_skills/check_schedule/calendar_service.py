@@ -13,6 +13,8 @@ from speech import schedule_answer
 
 
 SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
+# Seconds the Google sign-in page may take before the request gives up.
+SIGN_IN_TIMEOUT_SECONDS = 120
 LOCAL_TIMEZONE = "Asia/Bangkok"
 # The answer is spoken without the model reading it, so every event is read.
 PAGE_SIZE = 250
@@ -71,7 +73,11 @@ class CalendarService:
                         str(self.credentials_path),
                         SCOPES,
                     )
-                    credentials = flow.run_local_server(port=0)
+                    # A closed sign-in tab sends nothing back; without a limit
+                    # this would wait forever and hold up the whole system.
+                    credentials = flow.run_local_server(
+                        port=0, timeout_seconds=SIGN_IN_TIMEOUT_SECONDS
+                    )
 
                 self.token_path.parent.mkdir(parents=True, exist_ok=True)
                 self.token_path.write_text(

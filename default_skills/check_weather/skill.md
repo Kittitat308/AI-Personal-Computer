@@ -8,8 +8,11 @@
 
 ## Tool usage
 
-- `place`: the place name exactly as the user said it, such as เชียงราย or
-  สันทราย. Use an empty string when the user names no place.
+- `place`: only a place name the user actually said in this conversation,
+  copied exactly. When the user names no place, `place` must be an empty
+  string: the system then uses the user's home location. Never invent or
+  guess a place. Pass only the name itself, without words such as แถว, ที่,
+  จังหวัด, อำเภอ, or เมือง: แถวสันทราย → สันทราย.
 - `period`:
   - `now` only when the user says ตอนนี้ or ขณะนี้.
   - `today` for วันนี้, and whenever the request has no time word, such as

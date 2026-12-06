@@ -35,6 +35,10 @@ ACTION_TIMEOUT_SECONDS = 30
 # Starting a service such as the browser from cold can take most of a minute.
 ACTION_WITH_SERVICES_TIMEOUT_SECONDS = 90
 SKILL_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
+# Seconds a tool call may take. A tool that hangs (a page that never loads, a sign-in tab
+# closed without an answer) then fails on its own instead of holding up the whole system.
+# Longer than the Google sign-in limit, so that one can finish first.
+TOOL_TIMEOUT_SECONDS = 180
 # A service folder holds these files; its folder name is the service name.
 SERVICE_MANIFEST_FILE = "service.json"
 # How a skill uses the service, for whoever writes skills (such as Claude).
@@ -503,9 +507,17 @@ class SkillRegistry:
         return tools
 
     async def call_tool(self, tool: ToolDefinition, arguments: dict[str, Any]) -> dict[str, Any]:
-        async with self._session(tool.skill_id) as session:
-            result = await session.call_tool(tool.name, arguments)
-            return result.model_dump(mode="json", exclude_none=True)
+        async def call() -> dict[str, Any]:
+            async with self._session(tool.skill_id) as session:
+                result = await session.call_tool(tool.name, arguments)
+                return result.model_dump(mode="json", exclude_none=True)
+
+        try:
+            return await asyncio.wait_for(call(), timeout=TOOL_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            # Reported like any failed tool, so the skill gives its usual "could not" answer.
+            return {"content": [{"type": "text", "text": f"{tool.name} did not answer within "
+                                                         f"{TOOL_TIMEOUT_SECONDS} seconds"}], "isError": True}
 
     async def install_skill(self, skill_id: str, source: Path) -> None:
         """Put a version of a skill into use, replacing the live one.

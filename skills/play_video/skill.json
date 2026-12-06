@@ -1,6 +1,14 @@
 {
-  "description": "Open and plays songs, clips, news, movies, cartoons, sports or channels.",
+  "description": "Plays a named or described song, clip, video, news, film, cartoon, sport or channel, even on YouTube.",
   "uses": [
     "chromium"
+  ],
+  "examples": [
+    "เปิดเพลง",
+    "ฟังเพลง",
+    "เปิดคลิป",
+    "ดูคลิป",
+    "เปิดหนัง",
+    "ดูข่าว"
   ]
 }

@@ -16,6 +16,8 @@ from googleapiclient.discovery import build
 
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
+# Seconds the Google sign-in page may take before the request gives up.
+SIGN_IN_TIMEOUT_SECONDS = 120
 # A local model with a 4096-token context can read about this much.
 MAX_RESULTS_WITH_CONTENT = 3
 MAX_RESULTS_WITHOUT_CONTENT = 5
@@ -86,7 +88,11 @@ class GmailReader:
                         str(self.credentials_path),
                         SCOPES,
                     )
-                    credentials = flow.run_local_server(port=0)
+                    # A closed sign-in tab sends nothing back; without a limit
+                    # this would wait forever and hold up the whole system.
+                    credentials = flow.run_local_server(
+                        port=0, timeout_seconds=SIGN_IN_TIMEOUT_SECONDS
+                    )
 
                 self.token_path.parent.mkdir(parents=True, exist_ok=True)
                 self.token_path.write_text(

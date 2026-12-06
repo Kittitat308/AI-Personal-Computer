@@ -1,3 +1,9 @@
 {
-  "description": "Answers questions about the user's appointments, schedule, and free time, such as วันนี้มีนัดอะไรบ้าง, มีนัดไหม, พรุ่งนี้ว่างไหม, ตารางงานสัปดาห์นี้, สัปดาห์หน้ามีประชุมไหม."
+  "description": "Answers about the user's appointments, meetings, and busy or free time.",
+  "examples": [
+    "เช็คปฏิทิน",
+    "เช็คนัดหมาย",
+    "ดูนัด",
+    "ดูปฏิทิน"
+  ]
 }

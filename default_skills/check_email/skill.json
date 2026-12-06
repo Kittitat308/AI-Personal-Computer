@@ -1,3 +1,11 @@
 {
-  "description": "Reads, checks, counts, and summarizes the emails the user has received, such as อ่านอีเมล, เช็คเมล, มีเมลใหม่ไหม, อีเมลล่าสุด, ใครส่งเมลมา, เมื่อวานใครส่งเมลมา, วันนี้มีเมลอะไรบ้าง, มีเมลจากใครไหม, สัปดาห์นี้มีเมลจากธนาคารไหม."
+  "description": "Answers about received emails: new or unread mail, count, sender, content, summary. Not for opening the email website.",
+  "examples": [
+    "เช็คอีเมล",
+    "เช็คเมล",
+    "อ่านเมล",
+    "อ่านอีเมล",
+    "ดูเมล",
+    "ดูอีเมล"
+  ]
 }
