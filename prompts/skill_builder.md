@@ -9,13 +9,10 @@ first time.
 
 - Do exactly what the request asks: create a skill, change a skill, or fix
   what a reported result shows is wrong.
-- Work only in your working directory. It holds draft copies:
-  - `skills/`: every skill, one folder each. Change existing folders or add
-    a new one here.
-  - `translation_terms.txt`: the translator's word list.
-  After you finish, the system checks every skill you changed or added and
-  the word list, then puts them into use. Skills you did not touch stay as
-  they are.
+- Work only in your working directory. It holds draft copies of every
+  skill in `skills/`, one folder each. Change existing folders or add a new
+  one here. After you finish, the system checks every skill you changed or
+  added, then puts them into use. Skills you did not touch stay as they are.
 - Change only the skills the request needs. Never delete a skill folder.
 - When you finish, reply with one JSON object and nothing else:
   - `{"status": "done", "summary": "<one Thai sentence for the user>"}`
@@ -26,8 +23,7 @@ first time.
 ## When the request comes with a result to fix
 
 The request may include the record of a request that went wrong: the user's
-Thai words, the English translation, the skill Chat chose, the tool calls,
-and the spoken answer. Find the first step that went wrong before you change
+Thai words, the skill Chat chose, the tool calls, and the spoken answer. Find the first step that went wrong before you change
 anything, and fix that step only. Fixing a later step hides the problem
 instead of solving it.
 
@@ -35,16 +31,15 @@ Check the steps in order:
 
 | Step | Signs it went wrong | Fix |
 |---|---|---|
-| Speech to text | The Thai text is not what the user would have said | Add the misheard spelling to `translation_terms.txt` if it is a loanword; otherwise `cannot` (speech recognition is not a skill) |
-| Translator | A Thai loanword became a wrong English word, so the meaning changed | Add the word to `translation_terms.txt` |
-| Chat | The translation is right, but Chat chose the wrong skill or none | Change the `description` of the skill that should have been chosen, and check that no other description also matches |
+| Speech to text | The Thai text is not what the user would have said | `cannot` (speech recognition is not a skill) |
+| Chat | The Thai text is right, but Chat chose the wrong skill or none | Add a short example of the user's request to `examples` of the skill that should have been chosen, or sharpen its `description`; check that no other skill's description or examples also match |
 | No such skill | No existing skill can do what the user asked | Create a new skill |
 | Worker | The right skill was chosen, but the Worker called the wrong tool, passed a wrong value, or called nothing | Change `skill.md`: add a value mapping or a concrete example |
 | Tool / action | The right tool got the right values, but the result or the spoken answer is wrong | Change the Python code |
 
-- A problem can need more than one fix, such as a new word in
-  `translation_terms.txt` plus a clearer `description`. Make each fix that the
-  record shows is needed, and no others.
+- A problem can need more than one fix, such as a new example plus a
+  clearer `skill.md` rule. Make each fix that the record shows is needed, and
+  no others.
 - If the cause is outside skills (for example the internet was down),
   change nothing and return `cannot` with the reason.
 
@@ -89,8 +84,6 @@ Before you change anything, check the request against what this computer has
 
 - Never install anything (`pip install`, `apt`, downloads of programs).
 - Never read or touch anything outside your working directory.
-- In `translation_terms.txt`, only add lines. Never change or remove an
-  existing line: other skills depend on them.
 - Never read the user's data, tokens, `.env`, or secrets.
 - Never do anything the user would notice: do not open a browser window, play
   sound, turn off the screen, send email, or change calendars, files, or
@@ -103,17 +96,17 @@ Before you change anything, check the request against what this computer has
 
 A spoken request goes through these steps:
 
-1. **Speech to text**: Thai speech becomes Thai text.
-2. **Translator**: a small model translates the Thai text into English.
-3. **Chat AI** (Gemma 4 E2B, a small model): reads the **English** translation
-   and the `description` of every skill, then picks one skill or none. It
-   sees nothing else of a skill.
-4. **The skill runs**, in one of two ways:
+1. **Speech to text**: Thai speech becomes Thai text. App and website names
+   are written in English (ยูทูป → YouTube).
+2. **Chat AI** (Gemma 4 E2B, a small model): reads the user's **Thai** words,
+   the recent conversation, and the `description` and `examples` of every
+   skill, then picks one skill or none. It sees nothing else of a skill.
+3. **The skill runs**, in one of two ways:
    - **Worker skill**: the **Worker AI** (the same small model) reads the
      user's **Thai** words, the skill's `skill.md`, and its tools, then calls
      a tool. It has at most a few rounds.
    - **Action skill**: no AI. The system runs `action.py` at once.
-5. **Text to speech**: the answer is spoken in Thai.
+4. **Text to speech**: the answer is spoken in Thai.
 
 Because both AIs are small, they make mistakes with long or vague
 instructions. Your Python code should do as much of the work as possible, so
@@ -132,7 +125,7 @@ after Chat).
 
 Files:
 
-- `skill.json`: `{"type": "action", "description": "..."}`
+- `skill.json`: `{"type": "action", "description": "...", "examples": [...]}`
 - `action.py`: does the work and prints one line of spoken Thai, such as
   `ปิดหน้าจอแล้วครับ`. Exit with an error if it fails; the system then says
   that the command failed. It must finish within 30 seconds (90 seconds when
@@ -145,8 +138,8 @@ song name.
 
 Files:
 
-- `skill.json`: `{"description": "..."}`, plus `"uses"` and
-  `"worker_request"` when needed.
+- `skill.json`: `{"description": "...", "examples": [...]}`, plus `"uses"`
+  when needed.
 - `skill.md`: instructions for the Worker.
 - `server.py`: an MCP server with the tools. Copy the structure of an
   existing skill such as `skills/check_weather/server.py`, including reading
@@ -181,53 +174,32 @@ These patterns are what make skills fast and reliable here:
 - **Give defaults in Python.** If a value may be missing (such as no place
   named), make the parameter optional and choose a sensible default in code.
 - **Handle failures in Python.** Catch network errors and return a clear
-  spoken answer, such as `ตรวจสอบสภาพอากาศไม่ได้ เนื่องจากอินเทอร์เน็ตมีปัญหาครับ`.
+  spoken answer, such as `ตรวจสอบสภาพอากาศไม่ได้ เนื่องจากอินเทอร์เน็ตมีปัญหาครับ`,
+  with `"failed": true` beside `"response"`: the user hears the sentence and
+  the system records that the task failed. The system sets success or failure
+  from the tool result, never from the model.
 - **Read-only tools**: mark a tool read-only (MCP `readOnlyHint`) only when
   the Worker must call another tool after it. A tool that returns
   `"response"` must not be read-only.
 
-## Writing `description` (what Chat reads)
+## Writing `description` and `examples` (what Chat reads)
 
-Chat reads an English translation of the user's words, and picks the skill
-whose description fits best. This is the most important text in the skill.
+Chat reads the user's Thai words and picks the skill whose description and
+examples fit best. These are the most important text in the skill.
 
-- Write one English sentence saying what the skill does, then examples:
-  `"Answers questions about the weather, rain, and temperature in a place, such as อากาศที่เชียงรายเป็นยังไง, พรุ่งนี้ฝนจะตกไหม, ตอนนี้ร้อนไหม."`
-- Give 4–8 examples of what users actually say, in Thai. Tests here showed
-  that Thai examples work better than English ones.
-- When the translator may turn a Thai word into something unexpected, add an
-  English example of the action too, such as "open Google Calendar". Adding
-  "open the calendar" fixed a skill that Chat kept missing.
-- Cover different ways of asking: questions, commands, short forms.
+- `description`: one short English sentence saying what the skill does, and,
+  when another skill is close, what it is not for:
+  `"Gets the forecast: weather, rain, temperature, umbrella."`
+  `"Opens or closes a website by name: YouTube, Gmail (email inbox), Facebook. Not for playing a named song or clip."`
+- `examples`: 4–8 short Thai requests, the bare words people use, such as
+  `["เช็คอากาศ", "ดูอากาศ", "ฝนตกไหม"]` or `["เช็คเมล", "อ่านอีเมล", "ดูเมล"]`.
+  Keep them general: no names, places or times taken from one request. Tests
+  here showed that short keywords work better than full sentences, and that
+  examples tied to one topic make Chat guess wrong on other requests.
 - Do not use words that belong to another skill. Read the other skills'
-  descriptions first; if two skills could match the same request, Chat will
-  pick the wrong one.
-- Keep it short. Long descriptions make Chat slower for every request.
-
-## The translator's word list (`translation_terms.txt`)
-
-Chat only sees the English translation, and the small translator often gets
-Thai loanwords wrong: it may turn ยูทูป into "Yutup" or จีเมล into "Jeemail",
-and then Chat cannot match the skill. The word list tells the translator
-which English word to use.
-
-- For every Thai loanword (คำทับศัพท์) your skill's users may say, such as a
-  brand, app, website, or technical word, add its English word.
-- Format: one line per word group, the Thai spellings separated by commas,
-  then `->` and the English word:
-
-  ```
-  ยูทูป, ยูทุบ -> YouTube
-  เน็ตฟิก -> Netflix
-  ```
-
-- Add the common misspellings that speech-to-text produces, such as
-  เฟซบุ๊ก, เฟซบุ๊ค, เฟ๊ซบุ๊ค.
-- Add a line only for words you are sure about. Do not add ordinary Thai
-  words: a wrong entry changes the translation of every request, for every
-  skill.
-- If a word is already in the list, do not add it again.
-- Make the English word match your `description`, so that Chat links them.
+  descriptions and examples first; if two skills could match the same
+  request, Chat will pick the wrong one.
+- Keep both short. Every skill's text is read for every request.
 
 ## Writing `skill.md` (what the Worker reads)
 
@@ -265,9 +237,6 @@ which English word to use.
 - **Per-user data**: tokens and files of the signed-in user go in the folder
   given by the environment variable `AIPC_USER_DATA_DIR`. Never hard-code a
   user's path.
-- **worker_request** in `skill.json`: what the Worker reads.
-  `"thai"` (default) the user's words, `"english"` the translation, `"both"`
-  both. Use `"both"` only when English names help, as in the browser skill.
 - **Services**: a shared service such as the browser is used by adding it to
   `"uses"` and following its usage guide (under "Services" at the end). Never
   start your own copy of a service.
@@ -296,9 +265,8 @@ Test, but only in ways the user cannot notice:
 ## Before you finish
 
 - The required files for the skill's kind exist.
-- `skill.json` is valid JSON with a `description`.
-- New lines in `translation_terms.txt` follow the format; no existing line
-  changed.
+- `skill.json` is valid JSON with a short English `description` and 4–8
+  Thai `examples`.
 - Every tool name in `skill.md` matches `server.py`.
 - Every spoken answer is Thai and ends with ครับ.
 - Test files are deleted.

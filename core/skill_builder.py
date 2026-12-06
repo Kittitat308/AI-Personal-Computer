@@ -38,9 +38,7 @@ CLAUDE_EFFORT = "medium"
 # Rounds in which Claude fixes what the checks found, after its first run.
 FIX_ROUNDS = 2
 CLAUDE_TIMEOUT_SECONDS = 20 * 60
-TERMS_FILE = PROMPT_DIR / "translation_terms.txt"
 BUILDER_PROMPT_FILE = PROMPT_DIR / "skill_builder.md"
-TERM_LINE = re.compile(r"^[^#\s].*\s->\s*\S")
 # Drafts may hold Claude's own test files; they are never installed.
 IGNORED = shutil.ignore_patterns("__pycache__", "_test")
 # System programs a skill may call, offered when installed.
@@ -234,19 +232,8 @@ async def _check_tools(registry: SkillRegistry, definition) -> str | None:
         await runtime.close()
 
 
-def _check_terms(original: list[str], draft: list[str]) -> tuple[list[str], list[str]]:
-    """Added word-list lines, and problems (changed or removed lines, bad format)."""
-    problems = [f"removed or changed line: {line}" for line in original
-                if line.strip() and line not in draft]
-    known = set(original)
-    added = [line for line in draft if line.strip() and line not in known]
-    problems += [f"wrong format: {line}" for line in added
-                 if not line.lstrip().startswith("#") and not TERM_LINE.match(line)]
-    return added, problems
-
-
-async def _check(registry: SkillRegistry, workspace: Path, original_terms: list[str]):
-    """Problems found in the drafts, the skills to install, and new word-list lines."""
+async def _check(registry: SkillRegistry, workspace: Path):
+    """Problems found in the drafts, and the skills to install."""
     drafts = workspace / "skills"
     changed, removed = _changed_skills(drafts)
     problems = [f"skill {name} was deleted; never delete a skill" for name in removed]
@@ -271,10 +258,7 @@ async def _check(registry: SkillRegistry, workspace: Path, original_terms: list[
             problem = await _check_tools(registry, definition)
             if problem:
                 problems.append(f"skill {name}: {problem}")
-    terms = (workspace / TERMS_FILE.name).read_text(encoding="utf-8").splitlines()
-    added_terms, term_problems = _check_terms(original_terms, terms)
-    problems += [f"{TERMS_FILE.name}: {problem}" for problem in term_problems]
-    return problems, changed, added_terms
+    return problems, changed
 
 
 async def build_skills(
@@ -293,8 +277,6 @@ async def build_skills(
     workspace = Path(tempfile.mkdtemp(prefix="ai_pc_skill_builder_"))
     try:
         shutil.copytree(SKILL_DIR, workspace / "skills", ignore=IGNORED)
-        original_terms = TERMS_FILE.read_text(encoding="utf-8").splitlines()
-        shutil.copy2(TERMS_FILE, workspace / TERMS_FILE.name)
 
         prompt, session_id = request, None
         for round_number in range(FIX_ROUNDS + 1):
@@ -306,7 +288,7 @@ async def build_skills(
                 return {"status": answer["status"],
                         "message": answer.get("reason") or answer.get("summary") or "",
                         "installed": []}
-            problems, changed, added_terms = await _check(registry, workspace, original_terms)
+            problems, changed = await _check(registry, workspace)
             if not problems:
                 break
             if progress:
@@ -324,15 +306,8 @@ async def build_skills(
         async with install_lock:
             for name in changed:
                 await registry.install_skill(name, workspace / "skills" / name)
-            if added_terms:
-                # Appended to the current file, so the user's own edits since
-                # the copy was made are kept.
-                current = TERMS_FILE.read_text(encoding="utf-8")
-                separator = "" if current.endswith("\n") or not current else "\n"
-                TERMS_FILE.write_text(current + separator + "\n".join(added_terms) + "\n",
-                                      encoding="utf-8")
         return {"status": "done", "message": answer.get("summary", ""), "installed": changed,
-                "created": created, "added_terms": added_terms}
+                "created": created}
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
         (workspace.parent / f"{workspace.name}_prompt.md").unlink(missing_ok=True)
