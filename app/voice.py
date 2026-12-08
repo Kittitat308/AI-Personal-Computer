@@ -4,10 +4,8 @@ from collections.abc import Callable
 
 import numpy as np
 import sounddevice as sd
-import torch
-from silero_vad import load_silero_vad
-
 from speech.recorder import ManualRecorder
+from speech.vad import SileroVad
 
 
 SAMPLE_RATE = 16_000
@@ -58,7 +56,7 @@ class VoiceListener:
     def _run(self) -> None:
         try:
             if self._model is None:
-                self._model = load_silero_vad()
+                self._model = SileroVad(SAMPLE_RATE)
             self._capture_loop()
         except Exception as error:
             self.on_error(error)
@@ -95,10 +93,7 @@ class VoiceListener:
                     continue
 
                 rms = float(np.sqrt(np.mean(np.square(mono))))
-                with torch.no_grad():
-                    probability = float(
-                        self._model(torch.from_numpy(mono).float(), SAMPLE_RATE).item()
-                    )
+                probability = self._model(mono)
                 is_speech = probability >= VAD_THRESHOLD
 
                 if not speech_started:
