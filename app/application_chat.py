@@ -219,17 +219,20 @@ class ChatMixin:
         # Skills added or changed since the last request show up too.
         await self.controller.registry.refresh()
         catalog = self.controller.registry.catalog()
+        definitions = self.controller.registry.definitions
         if self.skills_dialog is not None:
             data = {
                 "active": [
                     {"id": skill_id, "description": catalog[skill_id],
+                     "version": definitions[skill_id].version,
                      "enabled": self._skill_enabled(skill_id)}
                     for skill_id in sorted(catalog)
                 ],
             }
             for source in ("saved", "default"):
                 versions = skill_versions(source)
-                data[source] = [{"id": skill_id, "description": versions[skill_id]}
+                data[source] = [{"id": skill_id, "description": versions[skill_id].description,
+                                 "version": versions[skill_id].version}
                                 for skill_id in sorted(versions)]
             self.skills_dialog.refresh(data, status)
 

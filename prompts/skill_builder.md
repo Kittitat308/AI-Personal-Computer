@@ -265,6 +265,7 @@ Test, but only in ways the user cannot notice:
 ## Before you finish
 
 - The required files for the skill's kind exist.
+- Leave `"version"` in `skill.json` as it is; the system raises it when it installs your change.
 - `skill.json` is valid JSON with a short English `description` and 4–8
   Thai `examples`.
 - Every tool name in `skill.md` matches `server.py`.

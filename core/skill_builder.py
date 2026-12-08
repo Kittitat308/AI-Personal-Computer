@@ -29,6 +29,7 @@ from core.skill_registry import (
     SkillRegistry,
     SkillRuntime,
     scan_skills,
+    stamp_next_version,
 )
 
 
@@ -304,6 +305,7 @@ async def build_skills(
         created = [name for name in changed if not (SKILL_DIR / name).is_dir()]
         async with install_lock:
             for name in changed:
+                stamp_next_version(name, workspace / "skills" / name)
                 await registry.install_skill(name, workspace / "skills" / name)
         return {"status": "done", "message": answer.get("summary", ""), "installed": changed,
                 "created": created}

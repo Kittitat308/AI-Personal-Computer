@@ -436,6 +436,10 @@ QLabel#chipOn {
     background: #0f3326; color: #45d98d; border-radius: 9px;
     padding: 2px 9px; font-size: 11px; font-weight: 600;
 }
+QLabel#skillVersion {
+    color: #9bb0c8; border: 1px solid #24405f; border-radius: 9px;
+    padding: 1px 8px; font-size: 11px; font-weight: 600;
+}
 QLabel#chipOff {
     background: #16273a; color: #7f95b0; border-radius: 9px;
     padding: 2px 9px; font-size: 11px; font-weight: 600;
@@ -445,11 +449,13 @@ QPushButton#skillGhost {
     border-radius: 10px; padding: 7px 14px; font-size: 13px;
 }
 QPushButton#skillGhost:hover { background: #10243b; border-color: #3a7bd5; color: #ffffff; }
+QPushButton#skillGhost:disabled { color: #5d728b; border-color: #182c43; }
 QPushButton#skillPrimary {
     background: #1f7cf0; color: #ffffff; border: 1px solid #3d92ff;
     border-radius: 10px; padding: 7px 16px; font-size: 13px; font-weight: 600;
 }
 QPushButton#skillPrimary:hover { background: #1868cc; }
+QPushButton#skillPrimary:disabled { background: #13263b; color: #5d728b; border-color: #182c43; }
 QPushButton#skillClose {
     background: #13263b; color: #e3edf9; border: 1px solid #24405f;
     border-radius: 10px; padding: 9px 22px; font-size: 14px;
@@ -633,6 +639,9 @@ class SkillsDialog(QDialog):
         name = QLabel(skill["id"])
         name.setObjectName("skillName")
         heading.addWidget(name)
+        version = QLabel(f"V{skill['version']}")
+        version.setObjectName("skillVersion")
+        heading.addWidget(version)
         chip = None
         if key == "active":
             chip = QLabel()
@@ -653,6 +662,10 @@ class SkillsDialog(QDialog):
             save.setIconSize(QSize(16, 16))
             save.setCursor(Qt.PointingHandCursor)
             save.setToolTip("เก็บฉบับนี้ไว้ เพื่อนำกลับมาใช้ภายหลัง")
+            if self._version_of("saved", skill["id"]) == skill["version"]:
+                save.setText(" บันทึกแล้ว")
+                save.setIcon(make_icon("save", 16, "#5d728b"))
+                save.setEnabled(False)
             save.clicked.connect(lambda _c=False, item=skill["id"]: self.save_requested.emit(item))
             switch = ToggleSwitch()
             switch.setChecked(skill["enabled"])
@@ -669,11 +682,19 @@ class SkillsDialog(QDialog):
             use.setIconSize(QSize(16, 16))
             use.setCursor(Qt.PointingHandCursor)
             use.setToolTip("แทนที่ Skill ที่ใช้งานอยู่ด้วยฉบับนี้")
+            if self._version_of("active", skill["id"]) == skill["version"]:
+                use.setText(" ใช้อยู่")
+                use.setIcon(make_icon("restore", 16, "#5d728b"))
+                use.setEnabled(False)
             use.clicked.connect(
                 lambda _c=False, item=skill["id"], source=key: self.restore_requested.emit(item, source)
             )
             layout.addWidget(use, alignment=Qt.AlignVCenter)
         return card
+
+    def _version_of(self, key: str, skill_id: str) -> int | None:
+        # Version numbers are never reused, so equal numbers mean the same files.
+        return next((item["version"] for item in self._data.get(key, []) if item["id"] == skill_id), None)
 
     def _on_switch(self, skill: dict, chip: QLabel, enabled: bool) -> None:
         # The cards are rebuilt from _data when the section changes.

@@ -71,6 +71,9 @@ class SkillDefinition:
     type: str = "worker"
     # Short requests that pick this skill (skill.json "examples"), shown to Chat.
     examples: tuple[str, ...] = ()
+    # Shown to the user (skill.json "version"); the system raises it each time
+    # Claude changes the skill, so equal numbers mean the same skill.
+    version: int = 1
 
     @property
     def instructions(self) -> str:
@@ -291,6 +294,7 @@ def scan_skills(root: Path = SKILL_DIR) -> dict[str, SkillDefinition]:
             worker_request=worker_request,
             type=skill_type,
             examples=tuple(item.strip() for item in data.get("examples", []) if isinstance(item, str) and item.strip()),
+            version=_manifest_version(data),
         )
     return definitions
 
@@ -331,10 +335,33 @@ def save_skill(skill_id: str) -> None:
     _copy(SKILL_DIR / skill_id, SAVED_SKILL_DIR / skill_id)
 
 
-def skill_versions(source: str) -> dict[str, str]:
-    """The skills kept in "saved" or "default", with their descriptions."""
+def skill_versions(source: str) -> dict[str, SkillDefinition]:
+    """The skills kept in "saved" or "default"."""
     root = {"saved": SAVED_SKILL_DIR, "default": DEFAULT_SKILL_DIR}[source]
-    return {skill_id: item.description for skill_id, item in scan_skills(root).items()} if root.is_dir() else {}
+    return scan_skills(root) if root.is_dir() else {}
+
+
+def _manifest_version(data) -> int:
+    version = data.get("version", 1) if isinstance(data, dict) else 1
+    return version if isinstance(version, int) and not isinstance(version, bool) and version >= 1 else 1
+
+
+def stamp_next_version(skill_id: str, directory: Path) -> int:
+    """Give a changed skill (in ``directory``) a number no kept copy of it has,
+    so a version number always means one set of files."""
+    numbers = [0]
+    for root in (SKILL_DIR, SAVED_SKILL_DIR, DEFAULT_SKILL_DIR):
+        manifest = root / skill_id / SKILL_MANIFEST_FILE
+        if manifest.is_file():
+            try:
+                numbers.append(_manifest_version(json.loads(manifest.read_text(encoding="utf-8"))))
+            except (OSError, ValueError):
+                pass
+    manifest = directory / SKILL_MANIFEST_FILE
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["version"] = max(numbers) + 1
+    manifest.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return data["version"]
 
 
 class SkillRegistry:
