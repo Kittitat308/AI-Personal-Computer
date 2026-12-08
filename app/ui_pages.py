@@ -658,9 +658,7 @@ class SkillsDialog(QDialog):
             switch.setChecked(skill["enabled"])
             switch.setToolTip("เปิดหรือปิด Skill นี้สำหรับคุณ")
             switch.toggled.connect(
-                lambda value, item=skill["id"], label=chip: (
-                    self._set_chip(label, value), self.toggled.emit(item, value)
-                )
+                lambda value, item=skill, label=chip: self._on_switch(item, label, value)
             )
             layout.addWidget(save, alignment=Qt.AlignVCenter)
             layout.addWidget(switch, alignment=Qt.AlignVCenter)
@@ -676,6 +674,12 @@ class SkillsDialog(QDialog):
             )
             layout.addWidget(use, alignment=Qt.AlignVCenter)
         return card
+
+    def _on_switch(self, skill: dict, chip: QLabel, enabled: bool) -> None:
+        # The cards are rebuilt from _data when the section changes.
+        skill["enabled"] = enabled
+        self._set_chip(chip, enabled)
+        self.toggled.emit(skill["id"], enabled)
 
     @staticmethod
     def _set_chip(chip: QLabel, enabled: bool) -> None:
