@@ -1,5 +1,9 @@
 import asyncio
+import os
 from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(PROJECT_ROOT / ".playwright"))
 
 from PySide6.QtWidgets import QApplication
 from qasync import QEventLoop

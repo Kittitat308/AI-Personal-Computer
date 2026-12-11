@@ -1,10 +1,14 @@
 import threading
+from pathlib import Path
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
 from app.database import Database, User
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+FACE_MODEL_ROOT = PROJECT_ROOT
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,7 @@ class FaceService:
 
         analyzer = FaceAnalysis(
             name="buffalo_m",
+            root=str(FACE_MODEL_ROOT),
             providers=["CPUExecutionProvider"],
             allowed_modules=["detection", "recognition"],
         )

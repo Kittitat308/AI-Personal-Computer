@@ -20,3 +20,8 @@ data/*
 bin/
 saved_skills/
 speech/tts/sounds/
+
+models/face/
+
+.playwright/
+models/buffalo_m/
