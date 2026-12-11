@@ -23,6 +23,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from core.config import PROMPT_DIR, SERVICE_DIR, SKILL_DIR
+from speech.stt.text_fix import WORDS_PATH
 from core.skill_registry import (
     SERVICE_USAGE_FILE,
     SKILL_ACTION_FILE,
@@ -57,6 +58,8 @@ RESULT_SCHEMA = {
 }
 
 Progress = Callable[[str], object]
+# The names speech-to-text turns into English (ยูทูป -> YouTube); Claude gets a copy to edit.
+WORDS_FILE = "words.txt"
 
 
 def _computer_section() -> str:
@@ -232,11 +235,27 @@ async def _check_tools(registry: SkillRegistry, definition) -> str | None:
         await runtime.close()
 
 
+def _check_words(path: Path) -> list[str]:
+    """Problems in the draft words.txt: each entry is "Name = heard, heard"."""
+    if not path.is_file():
+        return [f"{WORDS_FILE} was deleted; never delete it"]
+    problems = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        entry = line.split("#", 1)[0].strip()
+        if not entry:
+            continue
+        target, _, heard = entry.partition("=")
+        if not target.strip() or not any(word.strip() for word in heard.split(",")):
+            problems.append(f"{WORDS_FILE} line {number}: write it as Name = heard, heard")
+    return problems
+
+
 async def _check(registry: SkillRegistry, workspace: Path):
     """Problems found in the drafts, and the skills to install."""
     drafts = workspace / "skills"
     changed, removed = _changed_skills(drafts)
     problems = [f"skill {name} was deleted; never delete a skill" for name in removed]
+    problems += _check_words(workspace / WORDS_FILE)
     found = scan_skills(drafts)
     for name in changed:
         definition = found.get(name)
@@ -277,6 +296,7 @@ async def build_skills(
     workspace = Path(tempfile.mkdtemp(prefix="ai_pc_skill_builder_"))
     try:
         shutil.copytree(SKILL_DIR, workspace / "skills", ignore=IGNORED)
+        shutil.copyfile(WORDS_PATH, workspace / WORDS_FILE)
 
         prompt, session_id = request, None
         for round_number in range(FIX_ROUNDS + 1):
@@ -303,12 +323,16 @@ async def build_skills(
                     "installed": [], "problems": problems}
 
         created = [name for name in changed if not (SKILL_DIR / name).is_dir()]
+        words_changed = not filecmp.cmp(workspace / WORDS_FILE, WORDS_PATH, shallow=False)
         async with install_lock:
             for name in changed:
                 stamp_next_version(name, workspace / "skills" / name)
                 await registry.install_skill(name, workspace / "skills" / name)
+            if words_changed:
+                # Read again on the next request; no restart needed.
+                shutil.copyfile(workspace / WORDS_FILE, WORDS_PATH)
         return {"status": "done", "message": answer.get("summary", ""), "installed": changed,
-                "created": created}
+                "created": created, "words_changed": words_changed}
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
         (workspace.parent / f"{workspace.name}_prompt.md").unlink(missing_ok=True)

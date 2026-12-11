@@ -13,6 +13,8 @@ first time.
   skill in `skills/`, one folder each. Change existing folders or add a new
   one here. After you finish, the system checks every skill you changed or
   added, then puts them into use. Skills you did not touch stay as they are.
+- It also holds `words.txt`, the list of names that speech-to-text writes in
+  English (see "Names in English"). Edit it there when a request needs it.
 - Change only the skills the request needs. Never delete a skill folder.
 - When you finish, reply with one JSON object and nothing else:
   - `{"status": "done", "summary": "<one Thai sentence for the user>"}`
@@ -31,7 +33,7 @@ Check the steps in order:
 
 | Step | Signs it went wrong | Fix |
 |---|---|---|
-| Speech to text | The Thai text is not what the user would have said | `cannot` (speech recognition is not a skill) |
+| Speech to text | The Thai text is not what the user would have said | A name of an app or website written in Thai, or misspelled: add the heard spelling to `words.txt`. Anything else: `cannot` (speech recognition is not a skill) |
 | Chat | The Thai text is right, but Chat chose the wrong skill or none | Add a short example of the user's request to `examples` of the skill that should have been chosen, or sharpen its `description`; check that no other skill's description or examples also match |
 | No such skill | No existing skill can do what the user asked | Create a new skill |
 | Worker | The right skill was chosen, but the Worker called the wrong tool, passed a wrong value, or called nothing | Change `skill.md`: add a value mapping or a concrete example |
@@ -42,6 +44,8 @@ Check the steps in order:
   no others.
 - If the cause is outside skills (for example the internet was down),
   change nothing and return `cannot` with the reason.
+- Your `summary` says, in one Thai sentence, what was wrong and what you
+  changed.
 
 ### When nothing went wrong
 
@@ -61,8 +65,6 @@ Then change nothing at all and return `no_change`, with a reason such as
 `คำสั่งนี้ทำงานถูกต้องแล้ว: เปิด YouTube ตามที่สั่ง`. Do not "improve" wording,
 descriptions, or code when nothing in the record is wrong. When you are not
 sure that something is wrong, return `no_change` too.
-- Your `summary` says, in one Thai sentence, what was wrong and what you
-  changed.
 
 ## Decide first: can it be done?
 
@@ -77,6 +79,9 @@ Before you change anything, check the request against what this computer has
 - Return `cannot` when the skill needs a package or program that is not
   installed, an API key or account the user has not set up, a new service, or
   hardware that is not listed. Do this before editing anything.
+- Never build a skill that you think cannot work, or that the small local AI
+  cannot handle reliably (see "How the system works"). Return `cannot`
+  instead.
 - If you find out midway that it cannot be done, stop and return `cannot`.
   Your drafts are discarded and the old skills keep working.
 
@@ -111,6 +116,22 @@ A spoken request goes through these steps:
 Because both AIs are small, they make mistakes with long or vague
 instructions. Your Python code should do as much of the work as possible, so
 the AI only has to choose a skill, choose a tool, and copy values.
+
+## Names in English (`words.txt`)
+
+After speech to text, the system replaces each spelling on the right of a
+line with the name on the left, so Chat and the Worker see `YouTube`, not
+ยูทูป. The rules are in the comments at the top of the file. Each line is:
+
+`YouTube = ยูทูป, ยูทูบ, ยูทู๊บ`
+
+- When a new skill works with an app or website name, add a line for it with
+  the Thai spellings people use, unless a line exists already.
+- When a record shows a name heard as another spelling, add that spelling to
+  its line.
+- A short Thai spelling can hide inside a longer Thai word (ไลน์ is in
+  ออนไลน์). Leave out spellings that could match ordinary Thai words.
+- Keep every line that is there; one list serves all users.
 
 ## The two kinds of skill
 
@@ -268,8 +289,8 @@ Test, but only in ways the user cannot notice:
 
 - The required files for the skill's kind exist.
 - Leave `"version"` in `skill.json` as it is; the system raises it when it installs your change.
-- `skill.json` is valid JSON with a short English `description` and 4–8
-  Thai `examples`.
+- `skill.json` is valid JSON with a short English `description`, a short
+  Thai `summary`, and 4–8 Thai `examples`.
 - Every tool name in `skill.md` matches `server.py`.
 - Every spoken answer is Thai and ends with ครับ.
 - Test files are deleted.
