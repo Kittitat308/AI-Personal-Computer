@@ -223,7 +223,7 @@ class ChatMixin:
         if self.skills_dialog is not None:
             data = {
                 "active": [
-                    {"id": skill_id, "description": catalog[skill_id],
+                    {"id": skill_id, "description": definitions[skill_id].summary or catalog[skill_id],
                      "version": definitions[skill_id].version,
                      "enabled": self._skill_enabled(skill_id)}
                     for skill_id in sorted(catalog)
@@ -231,7 +231,8 @@ class ChatMixin:
             }
             for source in ("saved", "default"):
                 versions = skill_versions(source)
-                data[source] = [{"id": skill_id, "description": versions[skill_id].description,
+                data[source] = [{"id": skill_id,
+                                 "description": versions[skill_id].summary or versions[skill_id].description,
                                  "version": versions[skill_id].version}
                                 for skill_id in sorted(versions)]
             self.skills_dialog.refresh(data, status)

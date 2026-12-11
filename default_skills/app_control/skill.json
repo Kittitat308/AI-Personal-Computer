@@ -1,5 +1,6 @@
 {
   "description": "Opens or closes a program on this computer: Word, Excel, PowerPoint, Notepad, Calculator. Not for websites such as YouTube or Gmail.",
+  "summary": "เปิดและปิดโปรแกรม",
   "examples": [
     "เปิดเวิร์ด",
     "เปิดโปรแกรมพิมพ์เอกสาร",

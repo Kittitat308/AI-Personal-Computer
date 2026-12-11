@@ -1,6 +1,7 @@
 {
   "type": "action",
   "description": "Turns the speaker volume down one step (quieter). Use when the user wants it quieter or says it is too loud.",
+  "summary": "ลดเสียง",
   "examples": [
     "ลดเสียง",
     "เสียงเบาลง",

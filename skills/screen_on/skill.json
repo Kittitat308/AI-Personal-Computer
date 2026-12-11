@@ -1,6 +1,7 @@
 {
   "type": "action",
   "description": "Turns the display (monitor screen) back on.",
+  "summary": "เปิดหน้าจอ",
   "examples": [
     "เปิดหน้าจอ",
     "เปิดจอ",

@@ -1,5 +1,6 @@
 {
   "description": "Answers about received emails: new or unread mail, count, sender, content, summary. Not for opening the email website.",
+  "summary": "ตรวจและอ่านอีเมล",
   "examples": [
     "เช็คอีเมล",
     "เช็คเมล",

@@ -1,5 +1,6 @@
 {
   "description": "Opens or closes a website by name: YouTube, Gmail (email inbox), Facebook, Netflix, Google, Google Calendar. Not for playing a named song or clip, or reading emails.",
+  "summary": "เปิดและปิดเว็บไซต์",
   "uses": [
     "chromium"
   ],

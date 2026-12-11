@@ -449,7 +449,7 @@ QPushButton#skillGhost {
     border-radius: 10px; padding: 7px 14px; font-size: 13px;
 }
 QPushButton#skillGhost:hover { background: #10243b; border-color: #3a7bd5; color: #ffffff; }
-QPushButton#skillGhost:disabled { color: #5d728b; border-color: #182c43; }
+QPushButton#skillGhost:disabled { color: #45d98d; border-color: #1e6b47; }
 QPushButton#skillPrimary {
     background: #1f7cf0; color: #ffffff; border: 1px solid #3d92ff;
     border-radius: 10px; padding: 7px 16px; font-size: 13px; font-weight: 600;
@@ -555,7 +555,7 @@ class SkillsDialog(QDialog):
         main.addWidget(self.subtitle_label)
         main.addSpacing(20)
 
-        scroll = QScrollArea()
+        self.rows_scroll = scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -593,7 +593,11 @@ class SkillsDialog(QDialog):
         self._data = data
         for (key, *_), count in zip(self.SECTIONS, self.nav_counts):
             count.setText(str(len(data.get(key, []))))
+        # Saving a skill rebuilds the list; the user stays where they were.
+        bar = self.rows_scroll.verticalScrollBar()
+        position = bar.value()
         self._render()
+        QTimer.singleShot(0, lambda: bar.setValue(min(position, bar.maximum())))
         self.status_label.setText(f"✓  {status}" if status else "")
 
     def _select(self, row: int) -> None:
@@ -604,6 +608,7 @@ class SkillsDialog(QDialog):
             self.nav_group.button(index).setIcon(make_icon(icon, 18, color))
         self.status_label.clear()
         self._render()
+        self.rows_scroll.verticalScrollBar().setValue(0)
 
     def _render(self) -> None:
         key, _, _, title, subtitle = self.SECTIONS[self._section]
@@ -664,7 +669,7 @@ class SkillsDialog(QDialog):
             save.setToolTip("เก็บฉบับนี้ไว้ เพื่อนำกลับมาใช้ภายหลัง")
             if self._version_of("saved", skill["id"]) == skill["version"]:
                 save.setText(" บันทึกแล้ว")
-                save.setIcon(make_icon("save", 16, "#5d728b"))
+                save.setIcon(make_icon("save", 16, "#45d98d"))
                 save.setEnabled(False)
             save.clicked.connect(lambda _c=False, item=skill["id"]: self.save_requested.emit(item))
             switch = ToggleSwitch()

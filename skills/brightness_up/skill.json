@@ -1,6 +1,7 @@
 {
   "type": "action",
   "description": "Turns the screen brightness up one step (brighter). Use when the user wants the screen brighter or says it is too dark.",
+  "summary": "เพิ่มความสว่างของหน้าจอ",
   "examples": [
     "เพิ่มแสง",
     "เพิ่มแสงจอ",

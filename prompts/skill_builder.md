@@ -125,7 +125,7 @@ after Chat).
 
 Files:
 
-- `skill.json`: `{"type": "action", "description": "...", "examples": [...]}`
+- `skill.json`: `{"type": "action", "description": "...", "summary": "...", "examples": [...]}`
 - `action.py`: does the work and prints one line of spoken Thai, such as
   `ปิดหน้าจอแล้วครับ`. Exit with an error if it fails; the system then says
   that the command failed. It must finish within 30 seconds (90 seconds when
@@ -138,7 +138,7 @@ song name.
 
 Files:
 
-- `skill.json`: `{"description": "...", "examples": [...]}`, plus `"uses"`
+- `skill.json`: `{"description": "...", "summary": "...", "examples": [...]}`, plus `"uses"`
   when needed.
 - `skill.md`: instructions for the Worker.
 - `server.py`: an MCP server with the tools. Copy the structure of an
@@ -191,6 +191,8 @@ examples fit best. These are the most important text in the skill.
   when another skill is close, what it is not for:
   `"Gets the forecast: weather, rain, temperature, umbrella."`
   `"Opens or closes a website by name: YouTube, Gmail (email inbox), Facebook. Not for playing a named song or clip."`
+- `summary`: a few Thai words the user sees on the skill page, such as
+  `"ดูพยากรณ์อากาศ"` or `"เปิดและปิดโปรแกรม"`. Chat does not read it.
 - `examples`: 4–8 short Thai requests, the bare words people use, such as
   `["เช็คอากาศ", "ดูอากาศ", "ฝนตกไหม"]` or `["เช็คเมล", "อ่านอีเมล", "ดูเมล"]`.
   Keep them general: no names, places or times taken from one request. Tests

@@ -1,5 +1,6 @@
 {
   "description": "Answers about the user's appointments, meetings, and busy or free time.",
+  "summary": "ดูนัดหมายในปฏิทิน",
   "examples": [
     "เช็คปฏิทิน",
     "เช็คนัดหมาย",

@@ -74,6 +74,8 @@ class SkillDefinition:
     # Shown to the user (skill.json "version"); the system raises it each time
     # Claude changes the skill, so equal numbers mean the same skill.
     version: int = 1
+    # A few Thai words for the skill page (skill.json "summary"); Chat never reads it.
+    summary: str = ""
 
     @property
     def instructions(self) -> str:
@@ -295,6 +297,7 @@ def scan_skills(root: Path = SKILL_DIR) -> dict[str, SkillDefinition]:
             type=skill_type,
             examples=tuple(item.strip() for item in data.get("examples", []) if isinstance(item, str) and item.strip()),
             version=_manifest_version(data),
+            summary=data.get("summary", "").strip() if isinstance(data.get("summary"), str) else "",
         )
     return definitions
 

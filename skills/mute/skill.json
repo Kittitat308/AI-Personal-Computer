@@ -1,6 +1,7 @@
 {
   "type": "action",
   "description": "Mutes the speaker. Use when the user wants the sound off or silence. Not for making it quieter by one step.",
+  "summary": "ปิดเสียงลำโพง",
   "examples": [
     "ปิดเสียง",
     "ปิดลำโพง"
