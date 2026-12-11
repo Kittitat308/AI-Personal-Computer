@@ -1,0 +1,12 @@
+{
+  "type": "action",
+  "description": "Turns the screen brightness up one step (brighter). Use when the user wants the screen brighter or says it is too dark.",
+  "examples": [
+    "เพิ่มแสง",
+    "เพิ่มแสงจอ",
+    "จอสว่างขึ้น",
+    "จอมืดไป",
+    "ขอจอสว่างกว่านี้"
+  ],
+  "version": 1
+}

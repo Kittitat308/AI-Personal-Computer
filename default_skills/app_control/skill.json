@@ -1,0 +1,12 @@
+{
+  "description": "Opens or closes a program on this computer: Word, Excel, PowerPoint, Notepad, Calculator. Not for websites such as YouTube or Gmail.",
+  "examples": [
+    "เปิดเวิร์ด",
+    "เปิดโปรแกรมพิมพ์เอกสาร",
+    "เปิดเครื่องคิดเลข",
+    "ปิดเวิร์ด",
+    "ปิดเครื่องคิดเลข",
+    "ปิดโน้ตแพด"
+  ],
+  "version": 1
+}

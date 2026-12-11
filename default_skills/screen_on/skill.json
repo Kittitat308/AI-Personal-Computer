@@ -1,0 +1,10 @@
+{
+  "type": "action",
+  "description": "Turns the display (monitor screen) back on.",
+  "examples": [
+    "เปิดหน้าจอ",
+    "เปิดจอ",
+    "เปิดจอให้หน่อย"
+  ],
+  "version": 1
+}

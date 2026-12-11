@@ -18,3 +18,12 @@ are conversation and selecting the appropriate skill.
   missing information, or requests that match no skill, set `skill_id` to an
   empty string.
 - Select only one skill: the one that best matches the request.
+- Select a skill only when the user asks the system to do or find something.
+  Feelings, complaints and descriptions of a situation, with no request, are
+  conversation.
+- Skills act only on this computer and the services they name. Requests about
+  anything else (home lights, appliances, other devices) are conversation.
+- Choose by what the user wants done, not by words shared with a skill's
+  examples.
+- If you are unsure whether the user wants a skill or conversation, choose
+  conversation.

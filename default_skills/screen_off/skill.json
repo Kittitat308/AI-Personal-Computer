@@ -1,0 +1,12 @@
+{
+  "type": "action",
+  "description": "Turns the display (monitor screen) off. The computer keeps running and listening.",
+  "examples": [
+    "ปิดหน้าจอ",
+    "ปิดจอ",
+    "ดับหน้าจอ",
+    "ดับจอ",
+    "ปิดจอให้หน่อย"
+  ],
+  "version": 1
+}

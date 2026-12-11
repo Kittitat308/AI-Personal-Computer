@@ -44,6 +44,9 @@ READ_LIMIT = 900
 # Characters of a tool result and of a spoken reply kept in history.
 RESULT_CHARS = 1500
 REPLY_CHARS = 200
+# Most a Worker may write as one answer. Answers end at their closing quote, so short
+# ones stay short; the cap only stops an answer that never ends.
+WORKER_ANSWER_TOKENS = 300
 # Tokens kept free in Chat's session for one more turn (its tool data is clipped to
 # RESULT_CHARS), and in a Worker session for one more full tool result: a real Gmail
 # read is up to 3 emails of 2,000 characters, about 3,000 tokens.
@@ -397,7 +400,7 @@ class LiteRTAI:
                 thinking_config=L.ThinkingConfig(enable_thinking=False), automatic_tool_calling=False)
             system_turn = renderer.render_message_to_string("X").split("<|turn>user", 1)[0]
             renderer.close()
-            session = self._session(160)
+            session = self._session(WORKER_ANSWER_TOKENS)
             self._read_in_parts(session, system_turn)
             return session, len(self.engine.tokenize(system_turn))
 

@@ -1,0 +1,11 @@
+{
+  "type": "action",
+  "description": "Takes a screenshot of the whole screen and saves it in the user's Pictures/Capture folder. Use when the user wants to capture or save what is on the screen.",
+  "examples": [
+    "แคปหน้าจอ",
+    "แคปจอหน่อย",
+    "ถ่ายภาพหน้าจอ",
+    "สกรีนช็อต"
+  ],
+  "version": 1
+}

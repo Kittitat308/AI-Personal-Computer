@@ -1,0 +1,13 @@
+{
+  "type": "action",
+  "description": "Turns the speaker volume up one step (louder). Use when the user wants it louder or says it is too quiet.",
+  "examples": [
+    "เพิ่มเสียง",
+    "เสียงดังขึ้นอีกหน่อย",
+    "เร่งเสียง",
+    "เสียงเบาไป",
+    "ไม่ค่อยได้ยิน",
+    "ขอเสียงดังกว่านี้"
+  ],
+  "version": 1
+}

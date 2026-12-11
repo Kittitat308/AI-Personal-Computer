@@ -1,0 +1,13 @@
+{
+  "type": "action",
+  "description": "Turns the speaker volume down one step (quieter). Use when the user wants it quieter or says it is too loud.",
+  "examples": [
+    "ลดเสียง",
+    "เสียงเบาลง",
+    "เบาเสียงหน่อย",
+    "เสียงดังไป",
+    "หนวกหู",
+    "ขอเสียงเบากว่านี้"
+  ],
+  "version": 1
+}
