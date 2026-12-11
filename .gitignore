@@ -26,4 +26,4 @@ models/face/
 .playwright/
 models/buffalo_m/
 
-tools/claude/node_modules/
+claude/node_modules/
