@@ -145,6 +145,11 @@ class SkillRuntime:
             if not self.keep_port or self.port is None:
                 self.port = self._free_port()
             environment = os.environ.copy()
+            # Playwright was installed inside the project; services run with
+            # their own cwd, so always point them to the project browser files.
+            browsers_dir = SERVICE_DIR.parent / ".playwright"
+            if browsers_dir.is_dir():
+                environment["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
             # One fixed name for every skill, so a skill works whatever its
             # folder is called.
             environment[self.port_env] = str(self.port)
