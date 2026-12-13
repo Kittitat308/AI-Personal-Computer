@@ -26,3 +26,5 @@ models/face/
 .playwright/
 models/buffalo_m/
 
+
+tests/routing_*.txt
