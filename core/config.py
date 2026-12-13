@@ -44,6 +44,9 @@ def _default_ai_threads() -> int:
 
 
 AI_THREADS = int(os.getenv("AI_THREADS", "").strip() or _default_ai_threads())
+# true: LiteRT-LM uses YNNPACK on the CPU. On the Pi 5 it read 39% and wrote 68%
+# faster than without, with about 750 MB more memory and slightly different answers.
+AI_YNNPACK = os.getenv("AI_YNNPACK", "false").strip().casefold() == "true"
 
 
 def _names(value: str) -> tuple[str, ...]:

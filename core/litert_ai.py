@@ -22,6 +22,7 @@ import litert_lm as L
 
 from core.config import (
     AI_THREADS,
+    AI_YNNPACK,
     CHAT_HISTORY,
     HISTORY_TURNS,
     KEEP_SESSION_SKILLS,
@@ -257,7 +258,8 @@ class LiteRTAI:
         if not path.is_file():
             raise FileNotFoundError(f"ไม่พบโมเดล {path}")
         self.engine = L.Engine(str(path), L.Backend.CPU(thread_count=AI_THREADS),
-                               max_num_tokens=MAX_TOKENS, cache_dir=str(path.parent))
+                               max_num_tokens=MAX_TOKENS, cache_dir=str(path.parent),
+                               **({"enable_ynnpack": True} if AI_YNNPACK else {}))
 
     def _build_chat(self) -> None:
         with self.chat_lock:
