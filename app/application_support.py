@@ -8,7 +8,6 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QObject, QTimer, Signal
-from PySide6.QtWidgets import QMessageBox
 
 from app.database import Database
 from core.config import DEFAULT_SKILL_DIR
@@ -19,6 +18,7 @@ from app.hardware import HardwareManager
 from app.state import RuntimeState
 from app.stt_adapter import GUISTTService
 from app.ui import (
+    ConfirmDialog,
     FaceScanDialog,
     FormDialog,
     LoadingDialog,
@@ -46,7 +46,7 @@ __all__ = [
     "QObject",
     "QTimer",
     "Signal",
-    "QMessageBox",
+    "ConfirmDialog",
     "Database",
     "DEFAULT_SKILL_DIR",
     "save_skill",

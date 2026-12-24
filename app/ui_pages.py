@@ -1,3 +1,5 @@
+import math
+
 from app.ui_common import *
 from app.ui_dialogs import (
     FaceScanDialog,
@@ -6,10 +8,94 @@ from app.ui_dialogs import (
     LoginPage,
     NoticeDialog,
     OtpDialog,
+    PopupDialog,
 )
 
 
 REPORT_BUTTON_SECONDS = 10
+# The user's own choice, on top of the size that fits the screen.
+TEXT_SIZES = (("ปกติ", 1.0), ("ใหญ่", 1.2), ("ใหญ่มาก", 1.45))
+SIDEBAR_WIDTH, SIDEBAR_FOLDED_WIDTH = 224, 60
+CHAT_WIDTH = 760  # the conversation stays this wide, in the middle, on any larger screen
+SCROLLBAR_WIDTH = 10  # as in the stylesheet
+INPUT_LINES = 6  # the message box grows to this many lines, then scrolls
+
+
+class DeviceRow(QWidget):
+    """A device's icon, name and switch. Folded, the icon alone is the switch."""
+
+    def __init__(self, icon: str, label: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("plain")
+        self.icon_kind, self.label_text, self.available = icon, label, True
+        self.row = QHBoxLayout(self)
+        self.icon = QPushButton()
+        self.icon.setObjectName("iconButton")
+        self.icon.setCursor(Qt.PointingHandCursor)
+        self.name = QLabel(label)
+        self.dot = QLabel("●")
+        self.toggle = ToggleSwitch()
+        self.icon.clicked.connect(self.toggle.click)
+        self.toggle.toggled.connect(self.refresh)
+        self.row.addWidget(self.icon)
+        self.row.addWidget(self.name, 1)
+        self.row.addWidget(self.dot)
+        self.row.addWidget(self.toggle)
+        self.apply_scale()
+
+    def apply_scale(self) -> None:
+        self.row.setContentsMargins(px(4), 0, px(8), 0)
+        self.row.setSpacing(px(8))
+        self.icon.setFixedSize(px(36), px(36))
+        self.icon.setIconSize(QSize(px(20), px(20)))
+        self.toggle.apply_scale()
+        self.refresh()
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        for widget in (self.name, self.dot, self.toggle):
+            widget.setVisible(not collapsed)
+        side = 0 if collapsed else px(4)
+        self.row.setContentsMargins(side, 0, 0 if collapsed else px(8), 0)
+
+    def refresh(self) -> None:
+        on = self.toggle.isChecked()
+        shade = "danger" if not self.available else "text" if on else "disabled"
+        self.icon.setIcon(make_icon(self.icon_kind, px(20), color(shade)))
+        self.icon.setToolTip(f"{self.label_text}: {'เปิดอยู่' if on else 'ปิดอยู่'}"
+                             + ("" if self.available else " (ไม่พบอุปกรณ์)"))
+        self.dot.setStyleSheet(f"color:{color('success' if self.available else 'danger')};font-size:{px(9)}px;")
+
+
+class MessageText(QTextEdit):
+    """A message that can be selected but not edited, always as high as its text. Unlike a
+    QLabel it also breaks a long link. The user's own is only as wide as its text needs."""
+
+    def __init__(self, text: str, mine: bool):
+        super().__init__()
+        self.mine = mine
+        self.setObjectName("msgUser" if mine else "msgAi")
+        self.setReadOnly(True)
+        self.setAcceptRichText(False)
+        self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(0)
+        self.setPlainText(text)
+
+    def fit(self, available: int) -> None:
+        self.ensurePolished()
+        side, top = (px(15), px(9)) if self.mine else (0, 0)
+        self.setViewportMargins(side, top, side, top)
+        document = self.document()
+        document.setDefaultFont(self.font())
+        if self.mine:
+            document.setTextWidth(-1)
+            available = min(math.ceil(document.idealWidth()) + 2 * side + 2, int(available * 0.8))
+        document.setTextWidth(available - 2 * side)
+        self.setFixedSize(available, math.ceil(document.size().height()) + 2 * top)
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()  # scrolls the conversation
 
 
 class ChatPage(QWidget):
@@ -27,145 +113,143 @@ class ChatPage(QWidget):
         self._busy = False
         self._manual_recording = False
         self._voice_mode = "normal"
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 8, 8, 12)
-        top = QFrame()
-        top.setObjectName("topBar")
-        top_layout = QHBoxLayout(top)
-        title = QLabel("AI Personal Computer")
-        title.setObjectName("title")
-        top_layout.addWidget(title)
-        top_layout.addStretch()
-        outer.addWidget(top)
+        self._folded_by_user: bool | None = None  # None: folded only when the window is narrow
+        self._folded = False
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(self._build_sidebar())
+        outer.addWidget(self._build_conversation(), 1)
+        self.apply_scale()
 
-        center = QHBoxLayout()
-        center.setSpacing(14)
-        sidebar = QFrame()
-        sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(300)
-        sidebar_layout = QVBoxLayout(sidebar)
-        sidebar_layout.setContentsMargins(14, 14, 14, 14)
-        sidebar_layout.setSpacing(12)
-        self.device_rows = {}
+    def _build_sidebar(self) -> QFrame:
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("sidebar")
+        self.side_layout = layout = QVBoxLayout(self.sidebar)
+        self.brand_row = QHBoxLayout()
+        self.brand = QLabel("AI Personal Computer")
+        self.brand.setObjectName("brand")
+        self.fold_button = QPushButton()
+        self.fold_button.setObjectName("iconButton")
+        self.fold_button.setCursor(Qt.PointingHandCursor)
+        self.fold_button.clicked.connect(self._toggle_fold)
+        self.brand_row.addWidget(self.brand, 1)
+        self.brand_row.addWidget(self.fold_button)
+        layout.addLayout(self.brand_row)
+
+        self.device_section = QLabel("อุปกรณ์")
+        self.device_section.setObjectName("section")
+        layout.addWidget(self.device_section)
+        self.device_rows: dict[str, DeviceRow] = {}
         for key, icon, label in (
             ("camera", "camera", "กล้อง"),
             ("microphone", "microphone", "ไมโครโฟน"),
             ("tts", "speaker", "เสียง"),
-            ("claude", "settings", "Claude CLI"),
+            ("claude", "terminal", "Claude CLI"),
         ):
-            card = QFrame()
-            card.setObjectName("deviceCard")
-            row = QHBoxLayout(card)
-            row.setContentsMargins(14, 10, 12, 10)
-            icon_label = QLabel()
-            icon_label.setObjectName("deviceIcon")
-            icon_label.setPixmap(make_icon(icon, 28).pixmap(28, 28))
-            icon_label.setFixedSize(32, 32)
-            icon_label.setAlignment(Qt.AlignCenter)
-            name = QLabel(label)
-            name.setStyleSheet("font-weight:600;")
-            availability = QLabel("●")
-            toggle = ToggleSwitch()
-            toggle.toggled.connect(
+            row = DeviceRow(icon, label)
+            row.toggle.toggled.connect(
                 lambda value, item=key: self.toggle_requested.emit(item, value)
             )
-            row.addWidget(icon_label)
-            row.addWidget(name)
-            row.addStretch()
-            row.addWidget(availability)
-            row.addWidget(toggle)
-            sidebar_layout.addWidget(card)
-            self.device_rows[key] = (availability, toggle)
+            layout.addWidget(row)
+            self.device_rows[key] = row
 
-        mode_card = QFrame()
-        mode_card.setObjectName("deviceCard")
-        mode_layout = QVBoxLayout(mode_card)
-        mode_layout.setContentsMargins(14, 12, 14, 14)
-        mode_layout.addWidget(QLabel("โหมดรับเสียง"))
-        mode_buttons = QHBoxLayout()
+        self.mode_section = QLabel("โหมดรับเสียง")
+        self.mode_section.setObjectName("section")
+        layout.addWidget(self.mode_section)
+        self.mode_box = QFrame()
+        self.mode_box.setObjectName("modeBox")
+        self.mode_layout = QHBoxLayout(self.mode_box)
         self.auto_mode_button = QPushButton("อัตโนมัติ")
         self.normal_mode_button = QPushButton("ปกติ")
-        self.auto_mode_button.setCheckable(True)
-        self.normal_mode_button.setCheckable(True)
-        self.auto_mode_button.setObjectName("modeButton")
-        self.normal_mode_button.setObjectName("modeButton")
         self.mode_group = QButtonGroup(self)
         self.mode_group.setExclusive(True)
-        self.mode_group.addButton(self.auto_mode_button)
-        self.mode_group.addButton(self.normal_mode_button)
+        for button, mode in ((self.auto_mode_button, "automatic"), (self.normal_mode_button, "normal")):
+            button.setCheckable(True)
+            button.setObjectName("modeButton")
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _checked=False, item=mode: self.voice_mode_changed.emit(item))
+            self.mode_group.addButton(button)
+            self.mode_layout.addWidget(button, 1)
         self.normal_mode_button.setChecked(True)
-        self.auto_mode_button.clicked.connect(
-            lambda: self.voice_mode_changed.emit("automatic")
-        )
-        self.normal_mode_button.clicked.connect(
-            lambda: self.voice_mode_changed.emit("normal")
-        )
-        mode_buttons.addWidget(self.auto_mode_button)
-        mode_buttons.addWidget(self.normal_mode_button)
-        mode_layout.addLayout(mode_buttons)
-        sidebar_layout.addWidget(mode_card)
-        self.skills_button = QPushButton("  จัดการ Skill")
-        self.skills_button.setIcon(make_icon("settings", 22))
-        self.skills_button.setIconSize(QSize(22, 22))
+        layout.addWidget(self.mode_box)
+        self.side_gap = QWidget()
+        self.side_gap.setObjectName("plain")
+        layout.addWidget(self.side_gap)
+
+        self.side_line = QFrame()
+        self.side_line.setObjectName("sideLine")
+        self.side_line.setFixedHeight(1)
+        layout.addWidget(self.side_line)
+        self.skills_button = QPushButton()
+        self.skills_button.setObjectName("sideButton")
+        self.skills_button.setCursor(Qt.PointingHandCursor)
         self.skills_button.clicked.connect(self.skills_requested)
-        sidebar_layout.addWidget(self.skills_button)
-        sidebar_layout.addStretch()
+        layout.addWidget(self.skills_button)
+        layout.addStretch()
         self.profile_button = ProfileButton("ผู้ใช้")
         self.profile_button.clicked.connect(
             lambda: self.profile_requested.emit(self.profile_button)
         )
-        sidebar_layout.addWidget(self.profile_button)
-        center.addWidget(sidebar)
+        layout.addWidget(self.profile_button)
+        return self.sidebar
 
-        column = QVBoxLayout()
+    def _build_conversation(self) -> QWidget:
+        page = QWidget()
+        self.page_layout = QVBoxLayout(page)
+        self.page_layout.setSpacing(0)
+
+        # Shown until the first message.
+        self.greeting_page = QWidget()
+        greeting_layout = QVBoxLayout(self.greeting_page)
+        greeting = QLabel("สวัสดีครับ")
+        greeting.setObjectName("greeting")
+        hint = QLabel("พูดหรือพิมพ์สิ่งที่อยากให้ช่วยได้เลย")
+        hint.setObjectName("greetingHint")
+        greeting_layout.addStretch()
+        greeting_layout.addWidget(greeting, alignment=Qt.AlignHCenter)
+        greeting_layout.addWidget(hint, alignment=Qt.AlignHCenter)
+        greeting_layout.addStretch()
+        self.page_layout.addWidget(self.greeting_page, 1)
+
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
-        self.scroll.setObjectName("panel")
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.messages = QWidget()
-        self.messages_layout = QVBoxLayout(self.messages)
-        self.messages_layout.setContentsMargins(34, 26, 34, 26)
+        centered = QHBoxLayout(self.messages)
+        centered.setContentsMargins(0, 0, 0, 0)
+        self.message_column = QWidget()
+        self.messages_layout = QVBoxLayout(self.message_column)
         self.messages_layout.addStretch()
+        centered.addStretch()
+        centered.addWidget(self.message_column, 1)
+        centered.addStretch()
         self.scroll.setWidget(self.messages)
-        column.addWidget(self.scroll, 1)
+        self.scroll.setVisible(False)
+        self.page_layout.addWidget(self.scroll, 1)
 
-        composer = QFrame()
-        composer.setObjectName("composer")
-        composer_layout = QVBoxLayout(composer)
-        composer_layout.setContentsMargins(12, 10, 12, 10)
-        composer_layout.setSpacing(8)
-        self.input = MessageInput()
-        self.input.setPlaceholderText("พิมพ์ข้อความ...")
-        self.input.setMinimumHeight(54)
-        self.input.setMaximumHeight(110)
-        self.input.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.input.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.input.submit_requested.connect(self._submit)
-        self.input.textChanged.connect(self._update_send_enabled)
-        self.mic_button = QPushButton("●")
-        self.mic_button.setObjectName("micButton")
-        self.mic_button.setFixedWidth(68)
-        self.mic_button.setIcon(make_icon("microphone", 25))
-        self.mic_button.setIconSize(QSize(25, 25))
-        self.mic_button.setText("")
-        self.mic_button.clicked.connect(self._toggle_manual_mic)
-        self.send_button = QPushButton("ส่ง")
-        self.send_button.setObjectName("primary")
-        self.send_button.setEnabled(False)
-        self.send_button.clicked.connect(self._primary_action)
-        input_grid = QGridLayout()
-        input_grid.setHorizontalSpacing(10)
-        input_grid.setVerticalSpacing(8)
-        input_grid.setColumnStretch(0, 1)
-        input_grid.addWidget(self.input, 0, 0)
-        input_grid.addWidget(self.mic_button, 0, 1)
-        input_grid.addWidget(self.send_button, 0, 2)
-        composer_layout.addLayout(input_grid)
+        self.bottom_row = bottom = QHBoxLayout()
+        # The message box stays in line with the messages when the scroll bar takes room.
+        self.scroll.verticalScrollBar().rangeChanged.connect(
+            lambda _low, high: bottom.setContentsMargins(0, 0, px(SCROLLBAR_WIDTH) if high else 0, 0)
+        )
+        self.bottom_column = QWidget()
+        bottom.addStretch()
+        bottom.addWidget(self.bottom_column, 1)
+        bottom.addStretch()
+        self.page_layout.addLayout(bottom)
+        self.bottom_layout = QVBoxLayout(self.bottom_column)
+
+        self.status_bar = QWidget()
+        status_row = QHBoxLayout(self.status_bar)
+        status_row.setContentsMargins(0, 0, 0, 0)
         self.activity_status = QLabel("")
-        self.activity_status.setAlignment(Qt.AlignRight)
         self.activity_status.setObjectName("activityStatus")
         # Shown for a while after each answer, so the user can report a wrong one.
         self.report_button = QPushButton("รายงานปัญหา")
         self.report_button.setObjectName("report")
+        self.report_button.setCursor(Qt.PointingHandCursor)
         self.report_button.setToolTip("ส่งคำสั่งและคำตอบรอบนี้ให้ระบบตรวจและแก้ไข")
         self.report_button.setVisible(False)
         self.report_button.clicked.connect(self._report)
@@ -173,13 +257,125 @@ class ChatPage(QWidget):
         self.report_timer.setInterval(1000)
         self.report_timer.timeout.connect(self._count_report_down)
         self.report_seconds = 0
-        status_row = QHBoxLayout()
         status_row.addWidget(self.activity_status, 1)
         status_row.addWidget(self.report_button)
-        column.addLayout(status_row)
-        column.addWidget(composer)
-        center.addLayout(column, 1)
-        outer.addLayout(center, 1)
+        self.bottom_layout.addWidget(self.status_bar)
+
+        self.composer = QFrame()
+        self.composer.setObjectName("composer")
+        self.composer_layout = QVBoxLayout(self.composer)
+        self.input = MessageInput()
+        self.input.setPlaceholderText("พิมพ์ข้อความ...")
+        self.input.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.input.submit_requested.connect(self._submit)
+        self.input.textChanged.connect(self._update_send_enabled)
+        self.input.document().documentLayout().documentSizeChanged.connect(self._fit_input)
+        self.composer_layout.addWidget(self.input)
+        actions = QHBoxLayout()
+        self.mic_button = QPushButton()
+        self.mic_button.setObjectName("micButton")
+        self.mic_button.setCursor(Qt.PointingHandCursor)
+        self.mic_button.clicked.connect(self._toggle_manual_mic)
+        self.send_button = QPushButton()
+        self.send_button.setObjectName("send")
+        self.send_button.setCursor(Qt.PointingHandCursor)
+        self.send_button.setEnabled(False)
+        self.send_button.clicked.connect(self._primary_action)
+        actions.addStretch()
+        actions.addWidget(self.mic_button)
+        actions.addWidget(self.send_button)
+        self.composer_layout.addLayout(actions)
+        self.bottom_layout.addWidget(self.composer)
+        return page
+
+    # ---- size ----
+
+    def apply_scale(self) -> None:
+        """Every size that the stylesheet does not set; again when the screen changes."""
+        self.side_layout.setContentsMargins(px(10), px(12), px(10), px(12))
+        self.side_layout.setSpacing(px(4))
+        self.fold_button.setFixedSize(px(36), px(36))
+        self.fold_button.setIconSize(QSize(px(20), px(20)))
+        self.fold_button.setIcon(make_icon("sidebar", px(20), color("muted")))
+        self.brand.setContentsMargins(px(12), 0, 0, 0)
+        self.side_gap.setFixedHeight(px(8))
+        for section in (self.device_section, self.mode_section):
+            section.setContentsMargins(px(12), px(12), 0, px(4))
+        for row in self.device_rows.values():
+            row.apply_scale()
+        self.mode_layout.setContentsMargins(px(3), px(3), px(3), px(3))
+        self.mode_layout.setSpacing(px(2))
+        self.skills_button.setIcon(make_icon("layers", px(20)))
+        self.skills_button.setIconSize(QSize(px(20), px(20)))
+        self.skills_button.setFixedHeight(px(40))
+        self.profile_button.apply_scale()
+
+        margin = px(24)
+        self.page_layout.setContentsMargins(0, 0, 0, px(18))
+        for column in (self.message_column, self.bottom_column):
+            column.setMaximumWidth(px(CHAT_WIDTH) + 2 * margin)
+        self.messages_layout.setContentsMargins(margin, px(28), margin, px(12))
+        self.messages_layout.setSpacing(px(22))
+        self.bottom_layout.setContentsMargins(margin, 0, margin, 0)
+        self.bottom_layout.setSpacing(px(8))
+        self.status_bar.setFixedHeight(px(34))
+        self.composer_layout.setContentsMargins(px(16), px(12), px(10), px(10))
+        self.composer_layout.setSpacing(px(6))
+        for button in (self.mic_button, self.send_button):
+            button.setFixedSize(px(38), px(38))
+            button.setIconSize(QSize(px(20), px(20)))
+        self._show_mic_icon()
+        self._show_send_icon()
+        for button in self.message_column.findChildren(QPushButton):
+            self._size_copy_button(button)
+        self._apply_fold()
+        self._fit_input()
+        self._fit_messages()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._apply_fold()
+        self._fit_messages()
+
+    def _toggle_fold(self) -> None:
+        self._folded_by_user = not self._folded
+        self._apply_fold()
+        self._fit_messages()
+
+    def _apply_fold(self) -> None:
+        narrow = self.width() < px(1100)
+        self._folded = narrow if self._folded_by_user is None else self._folded_by_user
+        folded = self._folded
+        self.sidebar.setFixedWidth(px(SIDEBAR_FOLDED_WIDTH if folded else SIDEBAR_WIDTH))
+        for widget in (self.brand, self.device_section, self.mode_section, self.mode_box):
+            widget.setVisible(not folded)
+        self.fold_button.setToolTip("กางแถบด้านซ้าย" if folded else "พับแถบด้านซ้าย")
+        for row in self.device_rows.values():
+            row.set_collapsed(folded)
+        self.skills_button.setText("" if folded else "   จัดการ Skill")
+        self.skills_button.setToolTip("จัดการ Skill" if folded else "")
+        if self.skills_button.property("collapsed") != folded:
+            self.skills_button.setProperty("collapsed", folded)
+            restyle(self.skills_button)
+        self.profile_button.set_collapsed(folded)
+
+    def _fit_input(self, _size=None) -> None:
+        """As high as its text, from one line to INPUT_LINES."""
+        self.input.ensurePolished()
+        lines = max(1, int(self.input.document().size().height()))
+        height = min(lines, INPUT_LINES) * self.input.fontMetrics().lineSpacing()
+        self.input.setFixedHeight(height + 2 * int(self.input.document().documentMargin()) + px(2))
+        self.input.setVerticalScrollBarPolicy(
+            Qt.ScrollBarAsNeeded if lines > INPUT_LINES else Qt.ScrollBarAlwaysOff
+        )
+
+    def _fit_messages(self) -> None:
+        room = self.width() - self.sidebar.width() - 2 * px(24) - px(SCROLLBAR_WIDTH)
+        width = min(room, px(CHAT_WIDTH))
+        for message in self.message_column.findChildren(MessageText):
+            message.fit(width)
+
+    # ---- actions ----
 
     def _primary_action(self) -> None:
         if self._busy:
@@ -230,6 +426,7 @@ class ChatPage(QWidget):
                 self.input.isEnabled()
                 and bool(self.input.toPlainText().strip())
             )
+            self._show_send_icon()
 
     def append_transcript(self, text: str) -> None:
         cleaned = text.strip()
@@ -244,61 +441,38 @@ class ChatPage(QWidget):
         self.input.setFocus()
 
     def add_message(self, text: str, role: str) -> None:
-        row = QHBoxLayout()
+        self.greeting_page.setVisible(False)
+        self.scroll.setVisible(True)
         message = QWidget()
+        # Never higher than its content when there are only a few messages.
+        message.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         message_layout = QVBoxLayout(message)
         message_layout.setContentsMargins(0, 0, 0, 0)
-        message_layout.setSpacing(4)
-        bubble = QLabel(text)
-        bubble.setWordWrap(True)
-        bubble.setMaximumWidth(620)
-        bubble.setTextInteractionFlags(
-            Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard
-        )
-        bubble.setCursor(Qt.IBeamCursor)
-        footer = self._message_footer(text)
-        if role == "user":
-            bubble.setStyleSheet("background:#075bb5;border:1px solid #1597ff;border-radius:18px;padding:14px 18px;font-size:14px;")
-            message_layout.addWidget(bubble, alignment=Qt.AlignRight)
-            message_layout.addWidget(footer, alignment=Qt.AlignRight)
-            row.addStretch()
-            row.addWidget(message)
-        elif role == "result":
-            bubble.setStyleSheet("background:#092b35;border:1px solid #16a79e;border-radius:18px;padding:14px 18px;font-size:14px;")
-            message_layout.addWidget(bubble, alignment=Qt.AlignLeft)
-            message_layout.addWidget(footer, alignment=Qt.AlignLeft)
-            row.addWidget(message)
-            row.addStretch()
-        else:
-            bubble.setStyleSheet("background:#15273c;border:1px solid #607998;border-radius:18px;padding:14px 18px;font-size:14px;")
-            message_layout.addWidget(bubble, alignment=Qt.AlignLeft)
-            message_layout.addWidget(footer, alignment=Qt.AlignLeft)
-            row.addWidget(message)
-            row.addStretch()
-        self.messages_layout.insertLayout(self.messages_layout.count() - 1, row)
+        message_layout.setSpacing(px(4))
+        mine = role == "user"
+        label = MessageText(text, mine)
+        side = Qt.AlignRight if mine else Qt.AlignLeft
+        message_layout.addWidget(label, alignment=side)
+        message_layout.addWidget(self._message_footer(text), alignment=side)
+        self.messages_layout.insertWidget(self.messages_layout.count() - 1, message)
+        self._fit_messages()
         self.messages_layout.activate()
-        self.messages.adjustSize()
         self._schedule_scroll_to_bottom(message)
 
     def _message_footer(self, text: str) -> QWidget:
         footer = QWidget()
         layout = QHBoxLayout(footer)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(px(4))
 
         timestamp = QLabel(datetime.now().strftime("%H:%M"))
-        timestamp.setStyleSheet("color:#7890ad;font-size:12px;")
+        timestamp.setObjectName("msgTime")
 
         copy_button = QPushButton()
-        copy_button.setIcon(make_icon("copy", 14, "#7890ad"))
-        copy_button.setIconSize(QSize(14, 14))
-        copy_button.setFixedSize(20, 20)
+        copy_button.setObjectName("iconButton")
         copy_button.setCursor(Qt.PointingHandCursor)
         copy_button.setToolTip("คัดลอกข้อความ")
-        copy_button.setStyleSheet(
-            "QPushButton { background:transparent; border:none; padding:2px; }"
-            "QPushButton:hover { background:#19324d; border-radius:4px; }"
-        )
+        self._size_copy_button(copy_button)
         copy_button.clicked.connect(
             lambda _checked=False, value=text, button=copy_button: self._copy_message(
                 value, button
@@ -310,18 +484,24 @@ class ChatPage(QWidget):
         return footer
 
     @staticmethod
+    def _size_copy_button(button: QPushButton) -> None:
+        button.setFixedSize(px(26), px(26))
+        button.setIconSize(QSize(px(16), px(16)))
+        button.setIcon(make_icon("copy", px(16), color("muted")))
+
+    @staticmethod
     def _copy_message(text: str, button: QPushButton) -> None:
         QApplication.clipboard().setText(text)
         generation = int(button.property("copyGeneration") or 0) + 1
         button.setProperty("copyGeneration", generation)
-        button.setIcon(make_icon("check", 14, "#43e78f"))
+        button.setIcon(make_icon("check", px(16), color("success")))
         button.setToolTip("คัดลอกแล้ว")
 
         def restore() -> None:
             try:
                 if button.property("copyGeneration") != generation:
                     return
-                button.setIcon(make_icon("copy", 14, "#7890ad"))
+                button.setIcon(make_icon("copy", px(16), color("muted")))
                 button.setToolTip("คัดลอกข้อความ")
             except RuntimeError:
                 pass
@@ -331,7 +511,6 @@ class ChatPage(QWidget):
     def _schedule_scroll_to_bottom(self, latest: QWidget) -> None:
         def reveal_latest() -> None:
             self.messages_layout.activate()
-            self.messages.adjustSize()
             self.scroll.ensureWidgetVisible(latest, 0, 0)
             self._scroll_to_bottom()
 
@@ -348,26 +527,37 @@ class ChatPage(QWidget):
         self.mic_button.setEnabled(
             not busy
             and self._voice_mode == "normal"
-            and self.device_rows["microphone"][1].isChecked()
+            and self.device_rows["microphone"].toggle.isChecked()
         )
-        self.activity_status.setStyleSheet("")
-        self.activity_status.setText(("◯  " + status) if busy else "")
-        self.send_button.setText("หยุด" if busy else "ส่ง")
-        self.send_button.setObjectName("stop" if busy else "primary")
-        self.send_button.style().unpolish(self.send_button)
-        self.send_button.style().polish(self.send_button)
+        self._show_mic_icon()
+        self._show_status(status if busy else "")
         self.send_button.setEnabled(True if busy else bool(self.input.toPlainText().strip()))
         self._update_send_enabled()
+        self._show_send_icon()
 
-    def show_activity_error(self, message: str, duration_ms: int = 3000) -> None:
-        text = "◯  " + message
-        self.activity_status.setStyleSheet("color:#ff6b72;padding:2px 12px;")
+    def _show_status(self, text: str, error: bool = False) -> None:
+        self.activity_status.setProperty("error", error)
+        restyle(self.activity_status)
         self.activity_status.setText(text)
 
+    def _show_send_icon(self) -> None:
+        shade = "on_solid" if self.send_button.isEnabled() else "disabled"
+        self.send_button.setIcon(make_icon("stop" if self._busy else "arrow_up", px(20), color(shade)))
+        self.send_button.setToolTip("หยุด" if self._busy else "ส่ง")
+
+    def _show_mic_icon(self) -> None:
+        shade = "text" if self.mic_button.isEnabled() else "disabled"
+        self.mic_button.setIcon(
+            make_icon("stop" if self._manual_recording else "microphone", px(20), color(shade))
+        )
+        self.mic_button.setToolTip("หยุดพูด" if self._manual_recording else "พูด")
+
+    def show_activity_error(self, message: str, duration_ms: int = 3000) -> None:
+        self._show_status(message, error=True)
+
         def clear_if_current() -> None:
-            if not self._busy and self.activity_status.text() == text:
-                self.activity_status.clear()
-                self.activity_status.setStyleSheet("")
+            if not self._busy and self.activity_status.text() == message:
+                self._show_status("")
 
         QTimer.singleShot(duration_ms, clear_if_current)
 
@@ -375,25 +565,25 @@ class ChatPage(QWidget):
         self.mic_button.setEnabled(
             enabled and self._voice_mode == "normal" and not self._busy
         )
+        self._show_mic_icon()
         if not enabled:
             self.set_manual_recording(False)
 
     def set_manual_recording(self, recording: bool) -> None:
         self._manual_recording = recording
-        self.mic_button.setIcon(QIcon() if recording else make_icon("microphone", 25))
-        self.mic_button.setText("●" if recording else "")
         self.mic_button.setProperty("recording", recording)
-        self.mic_button.style().unpolish(self.mic_button)
-        self.mic_button.style().polish(self.mic_button)
+        restyle(self.mic_button)
+        self._show_mic_icon()
 
     def set_voice_mode(self, mode: str) -> None:
         self._voice_mode = mode
         self.auto_mode_button.setChecked(mode == "automatic")
         self.normal_mode_button.setChecked(mode == "normal")
-        microphone_enabled = self.device_rows["microphone"][1].isChecked()
+        microphone_enabled = self.device_rows["microphone"].toggle.isChecked()
         self.mic_button.setEnabled(
             mode == "normal" and microphone_enabled and not self._busy
         )
+        self._show_mic_icon()
 
     def set_nickname(self, nickname: str) -> None:
         self.profile_button.set_nickname(nickname)
@@ -402,92 +592,28 @@ class ChatPage(QWidget):
         if not keep_input:
             self.input.clear()
         while self.messages_layout.count() > 1:
-            item = self.messages_layout.takeAt(0)
-            child_layout = item.layout()
-            if child_layout is not None:
-                clear_layout(child_layout)
-                child_layout.deleteLater()
-            widget = item.widget()
+            widget = self.messages_layout.takeAt(0).widget()
             if widget is not None:
+                widget.hide()
                 widget.deleteLater()
+        self.scroll.setVisible(False)
+        self.bottom_row.setContentsMargins(0, 0, 0, 0)
+        self.greeting_page.setVisible(True)
 
     def update_device(self, key: str, available: bool, enabled: bool) -> None:
-        availability, toggle = self.device_rows[key]
-        availability.setStyleSheet(
-            "color:#26e68b;font-weight:700;" if available else "color:#ff4d5b;font-weight:700;"
-        )
-        toggle.blockSignals(True)
-        toggle.setChecked(enabled)
+        row = self.device_rows[key]
+        row.available = available
+        row.toggle.blockSignals(True)
+        row.toggle.setChecked(enabled)
         # Let the user probe again when a device was missing at startup.
-        toggle.setEnabled(True)
-        toggle.blockSignals(False)
+        row.toggle.setEnabled(True)
+        row.toggle.blockSignals(False)
+        row.refresh()
         if key == "microphone":
             self.set_mic_enabled(enabled)
 
 
-SKILLS_DIALOG_STYLE = """
-QDialog#skillsDialog { background: #06111f; }
-QFrame#skillSide { background: #040c17; border: none; border-right: 1px solid #12263d; }
-QLabel#skillBrand { color: #f2f7ff; font-size: 20px; font-weight: 700; }
-QLabel#skillBrandHint { color: #6f86a2; font-size: 12px; }
-QPushButton#skillNav {
-    background: transparent; color: #9bb0c8; border: none; border-radius: 10px;
-    padding: 11px 12px; text-align: left; font-size: 14px;
-}
-QPushButton#skillNav:hover { background: #0b1b2e; color: #e3edf9; }
-QPushButton#skillNav:checked { background: #0f2a47; color: #ffffff; font-weight: 600; }
-QLabel#skillNavCount {
-    background: #13263b; color: #9bb0c8; border-radius: 9px;
-    padding: 1px 8px; font-size: 12px; font-weight: 600;
-}
-QLabel#skillTitle { color: #f2f7ff; font-size: 22px; font-weight: 700; }
-QLabel#skillSubtitle { color: #7f95b0; font-size: 13px; }
-QFrame#skillCard { background: #0a1829; border: 1px solid #16304d; border-radius: 14px; }
-QFrame#skillCard:hover { border-color: #24508a; }
-QLabel#skillName { color: #f2f7ff; font-size: 15px; font-weight: 600; }
-QLabel#skillDescription { color: #8fa4bd; font-size: 13px; }
-QLabel#chipOn {
-    background: #0f3326; color: #45d98d; border-radius: 9px;
-    padding: 2px 9px; font-size: 11px; font-weight: 600;
-}
-QLabel#skillVersion {
-    color: #9bb0c8; border: 1px solid #24405f; border-radius: 9px;
-    padding: 1px 8px; font-size: 11px; font-weight: 600;
-}
-QLabel#chipOff {
-    background: #16273a; color: #7f95b0; border-radius: 9px;
-    padding: 2px 9px; font-size: 11px; font-weight: 600;
-}
-QPushButton#skillGhost {
-    background: transparent; color: #cfe0f4; border: 1px solid #24405f;
-    border-radius: 10px; padding: 7px 14px; font-size: 13px;
-}
-QPushButton#skillGhost:hover { background: #10243b; border-color: #3a7bd5; color: #ffffff; }
-QPushButton#skillGhost:disabled { color: #45d98d; border-color: #1e6b47; }
-QPushButton#skillPrimary {
-    background: #1f7cf0; color: #ffffff; border: 1px solid #3d92ff;
-    border-radius: 10px; padding: 7px 16px; font-size: 13px; font-weight: 600;
-}
-QPushButton#skillPrimary:hover { background: #1868cc; }
-QPushButton#skillPrimary:disabled { background: #13263b; color: #5d728b; border-color: #182c43; }
-QPushButton#skillClose {
-    background: #13263b; color: #e3edf9; border: 1px solid #24405f;
-    border-radius: 10px; padding: 9px 22px; font-size: 14px;
-}
-QPushButton#skillClose:hover { background: #1a3350; border-color: #3a7bd5; }
-QFrame#skillDivider { background: #12263d; border: none; }
-QLabel#skillStatus { color: #45d98d; font-size: 13px; }
-QLabel#skillEmpty { color: #6f86a2; font-size: 14px; }
-QScrollArea, QWidget#skillViewport, QWidget#skillRows { background: transparent; border: none; }
-QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
-QScrollBar::handle:vertical { background: #1f3955; border-radius: 4px; min-height: 36px; }
-QScrollBar::handle:vertical:hover { background: #2c5480; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-"""
-
-
-class SkillsDialog(QDialog):
+class SkillsDialog(PopupDialog):
     """Three lists picked in the sidebar: the skills in use (switch, save),
     the saved versions and the system's own (each can be put back in use).
     Every action is the app's to carry out; refresh() shows the result."""
@@ -506,48 +632,41 @@ class SkillsDialog(QDialog):
     ]
 
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("skillsDialog")
-        self.setWindowTitle("จัดการ Skill")
-        self.setModal(True)
-        self.setMinimumSize(900, 600)
-        self.setStyleSheet(SKILLS_DIALOG_STYLE)
+        super().__init__(parent, 960)
+        self.setFixedHeight(min(px(640), self.maximumHeight()))
         self._data: dict[str, list[dict]] = {key: [] for key, *_ in self.SECTIONS}
         self._section = 0
-        outer = QHBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        self.card.setContentsMargins(0, 0, 0, 0)
+        outer = QHBoxLayout()
         outer.setSpacing(0)
+        self.card.addLayout(outer)
 
-        side = QFrame()
-        side.setObjectName("skillSide")
-        side.setFixedWidth(232)
+        side = QWidget()
+        side.setObjectName("plain")
+        side.setFixedWidth(px(210))
         side_layout = QVBoxLayout(side)
-        side_layout.setContentsMargins(16, 24, 16, 20)
-        side_layout.setSpacing(4)
+        side_layout.setContentsMargins(px(14), px(24), px(14), px(20))
+        side_layout.setSpacing(px(4))
         brand = QLabel("จัดการ Skill")
-        brand.setObjectName("skillBrand")
-        brand_hint = QLabel("ความสามารถของผู้ช่วย")
-        brand_hint.setObjectName("skillBrandHint")
+        brand.setObjectName("brand")
+        brand.setContentsMargins(px(12), 0, 0, px(14))
         side_layout.addWidget(brand)
-        side_layout.addWidget(brand_hint)
-        side_layout.addSpacing(22)
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_counts: list[QLabel] = []
-        for index, (_, icon, label, _, _) in enumerate(self.SECTIONS):
+        for index, (_, _icon, label, _, _) in enumerate(self.SECTIONS):
             button = QPushButton(f"  {label}")
             button.setObjectName("skillNav")
             button.setCheckable(True)
+            button.setAutoDefault(False)
             button.setCursor(Qt.PointingHandCursor)
-            button.setIcon(make_icon(icon, 18, "#9bb0c8"))
-            button.setIconSize(QSize(18, 18))
+            button.setIconSize(QSize(px(18), px(18)))
+            button.setFixedHeight(px(40))
             button.clicked.connect(lambda _c=False, row=index: self._select(row))
             count = QLabel("0", button)
             count.setObjectName("skillNavCount")
-            count.setFixedHeight(20)
-            count.setAlignment(Qt.AlignCenter)
             row_layout = QHBoxLayout(button)
-            row_layout.setContentsMargins(0, 0, 12, 0)
+            row_layout.setContentsMargins(0, 0, px(12), 0)
             row_layout.addStretch()
             row_layout.addWidget(count, alignment=Qt.AlignVCenter)
             self.nav_group.addButton(button, index)
@@ -555,9 +674,13 @@ class SkillsDialog(QDialog):
             side_layout.addWidget(button)
         side_layout.addStretch()
         outer.addWidget(side)
+        line = QFrame()
+        line.setObjectName("sideLine")
+        line.setFixedWidth(1)
+        outer.addWidget(line)
 
         main = QVBoxLayout()
-        main.setContentsMargins(32, 28, 32, 22)
+        main.setContentsMargins(px(28), px(24), px(20), px(20))
         main.setSpacing(0)
         self.title_label = QLabel()
         self.title_label.setObjectName("skillTitle")
@@ -565,34 +688,30 @@ class SkillsDialog(QDialog):
         self.subtitle_label.setObjectName("skillSubtitle")
         self.subtitle_label.setWordWrap(True)
         main.addWidget(self.title_label)
-        main.addSpacing(4)
+        main.addSpacing(px(4))
         main.addWidget(self.subtitle_label)
-        main.addSpacing(20)
+        main.addSpacing(px(10))
 
         self.rows_scroll = scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.viewport().setObjectName("skillViewport")
+        scroll.setObjectName("plainScroll")
         rows = QWidget()
-        rows.setObjectName("skillRows")
+        rows.setObjectName("plain")
         self.rows_layout = QVBoxLayout(rows)
-        self.rows_layout.setContentsMargins(0, 0, 10, 0)
-        self.rows_layout.setSpacing(10)
+        self.rows_layout.setContentsMargins(0, 0, px(10), 0)
+        self.rows_layout.setSpacing(0)
         scroll.setWidget(rows)
         main.addWidget(scroll, 1)
 
-        main.addSpacing(16)
-        divider = QFrame()
-        divider.setObjectName("skillDivider")
-        divider.setFixedHeight(1)
-        main.addWidget(divider)
-        main.addSpacing(14)
+        main.addSpacing(px(14))
         footer = QHBoxLayout()
         self.status_label = QLabel()
         self.status_label.setObjectName("skillStatus")
+        self.status_label.setWordWrap(True)
         close_button = QPushButton("ปิด")
-        close_button.setObjectName("skillClose")
+        close_button.setMinimumWidth(px(104))
         close_button.setCursor(Qt.PointingHandCursor)
         close_button.clicked.connect(self.accept)
         footer.addWidget(self.status_label, 1)
@@ -618,8 +737,8 @@ class SkillsDialog(QDialog):
         self._section = row
         self.nav_group.button(row).setChecked(True)
         for index, (_, icon, *_rest) in enumerate(self.SECTIONS):
-            color = "#ffffff" if index == row else "#9bb0c8"
-            self.nav_group.button(index).setIcon(make_icon(icon, 18, color))
+            shade = color("text" if index == row else "muted")
+            self.nav_group.button(index).setIcon(make_icon(icon, px(18), shade))
         self.status_label.clear()
         self._render()
         self.rows_scroll.verticalScrollBar().setValue(0)
@@ -639,7 +758,7 @@ class SkillsDialog(QDialog):
             empty = QLabel("ยังไม่มี Skill ในหมวดนี้")
             empty.setObjectName("skillEmpty")
             empty.setAlignment(Qt.AlignCenter)
-            empty.setMinimumHeight(160)
+            empty.setMinimumHeight(px(160))
             self.rows_layout.addWidget(empty)
         for skill in skills:
             self.rows_layout.addWidget(self._card(key, skill))
@@ -647,25 +766,20 @@ class SkillsDialog(QDialog):
 
     def _card(self, key: str, skill: dict) -> QFrame:
         card = QFrame()
-        card.setObjectName("skillCard")
+        card.setObjectName("skillRow")
         layout = QHBoxLayout(card)
-        layout.setContentsMargins(18, 14, 16, 14)
-        layout.setSpacing(16)
+        layout.setContentsMargins(0, px(14), 0, px(14))
+        layout.setSpacing(px(16))
         text = QVBoxLayout()
-        text.setSpacing(5)
+        text.setSpacing(px(4))
         heading = QHBoxLayout()
-        heading.setSpacing(8)
+        heading.setSpacing(px(8))
         name = QLabel(skill["id"])
         name.setObjectName("skillName")
         heading.addWidget(name)
         version = QLabel(f"V{skill['version']}")
         version.setObjectName("skillVersion")
         heading.addWidget(version)
-        chip = None
-        if key == "active":
-            chip = QLabel()
-            heading.addWidget(chip)
-            self._set_chip(chip, skill["enabled"])
         heading.addStretch()
         text.addLayout(heading)
         description = QLabel(skill["description"])
@@ -675,58 +789,57 @@ class SkillsDialog(QDialog):
         layout.addLayout(text, 1)
 
         if key == "active":
-            save = QPushButton(" บันทึก")
-            save.setObjectName("skillGhost")
-            save.setIcon(make_icon("save", 16, "#cfe0f4"))
-            save.setIconSize(QSize(16, 16))
-            save.setCursor(Qt.PointingHandCursor)
+            saved = self._version_of("saved", skill["id"]) == skill["version"]
+            save = self._row_button(
+                "บันทึกแล้ว" if saved else "บันทึก", "check" if saved else "save",
+                color("success" if saved else "text"),
+            )
             save.setToolTip("เก็บฉบับนี้ไว้ เพื่อนำกลับมาใช้ภายหลัง")
-            if self._version_of("saved", skill["id"]) == skill["version"]:
-                save.setText(" บันทึกแล้ว")
-                save.setIcon(make_icon("save", 16, "#45d98d"))
-                save.setEnabled(False)
+            save.setProperty("done", saved)
+            save.setEnabled(not saved)
             save.clicked.connect(lambda _c=False, item=skill["id"]: self.save_requested.emit(item))
             switch = ToggleSwitch()
             switch.setChecked(skill["enabled"])
             switch.setToolTip("เปิดหรือปิด Skill นี้สำหรับคุณ")
-            switch.toggled.connect(
-                lambda value, item=skill, label=chip: self._on_switch(item, label, value)
-            )
+            switch.toggled.connect(lambda value, item=skill: self._on_switch(item, value))
             layout.addWidget(save, alignment=Qt.AlignVCenter)
             layout.addWidget(switch, alignment=Qt.AlignVCenter)
         else:
-            use = QPushButton(" นำมาใช้")
-            use.setObjectName("skillPrimary")
-            use.setIcon(make_icon("restore", 16, "#ffffff"))
-            use.setIconSize(QSize(16, 16))
-            use.setCursor(Qt.PointingHandCursor)
+            in_use = self._version_of("active", skill["id"]) == skill["version"]
+            use = self._row_button(
+                "ใช้อยู่" if in_use else "นำมาใช้", "check" if in_use else "restore",
+                color("success" if in_use else "text"),
+            )
             use.setToolTip("แทนที่ Skill ที่ใช้งานอยู่ด้วยฉบับนี้")
-            if self._version_of("active", skill["id"]) == skill["version"]:
-                use.setText(" ใช้อยู่")
-                use.setIcon(make_icon("restore", 16, "#5d728b"))
-                use.setEnabled(False)
+            use.setProperty("done", in_use)
+            use.setEnabled(not in_use)
             use.clicked.connect(
                 lambda _c=False, item=skill["id"], source=key: self.restore_requested.emit(item, source)
             )
             layout.addWidget(use, alignment=Qt.AlignVCenter)
         return card
 
+    @staticmethod
+    def _row_button(text: str, icon: str, shade: str) -> QPushButton:
+        button = QPushButton(" " + text)
+        button.setObjectName("small")
+        button.setAutoDefault(False)
+        button.setCursor(Qt.PointingHandCursor)
+        picture = make_icon(icon, px(16), shade)
+        # Qt would grey the icon of a disabled button.
+        picture.addPixmap(picture.pixmap(px(16) * 3), QIcon.Disabled)
+        button.setIcon(picture)
+        button.setIconSize(QSize(px(16), px(16)))
+        return button
+
     def _version_of(self, key: str, skill_id: str) -> int | None:
         # Version numbers are never reused, so equal numbers mean the same files.
         return next((item["version"] for item in self._data.get(key, []) if item["id"] == skill_id), None)
 
-    def _on_switch(self, skill: dict, chip: QLabel, enabled: bool) -> None:
-        # The cards are rebuilt from _data when the section changes.
+    def _on_switch(self, skill: dict, enabled: bool) -> None:
+        # The rows are rebuilt from _data when the section changes.
         skill["enabled"] = enabled
-        self._set_chip(chip, enabled)
         self.toggled.emit(skill["id"], enabled)
-
-    @staticmethod
-    def _set_chip(chip: QLabel, enabled: bool) -> None:
-        chip.setText("เปิดอยู่" if enabled else "ปิดอยู่")
-        chip.setObjectName("chipOn" if enabled else "chipOff")
-        chip.style().unpolish(chip)
-        chip.style().polish(chip)
 
 
 class MainWindow(QMainWindow):
@@ -736,8 +849,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._allow_close = False
         self.setWindowTitle("AI Personal Computer")
-        self.setMinimumSize(1180, 720)
-        self.setStyleSheet(STYLE)
+        self._scale = 0.0
+        self._screen = None
+        self._text_size = 0
         self.stack = QStackedWidget()
         self.login = LoginPage()
         self.chat = ChatPage()
@@ -745,6 +859,43 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.chat)
 
         self.setCentralWidget(self.stack)
+        self._fit_screen()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.windowHandle().screenChanged.connect(self._fit_screen, Qt.UniqueConnection)
+        self._fit_screen()
+
+    def _fit_screen(self, _changed=None) -> None:
+        """Sizes for the screen the window is on: at start, when it moves to another screen, and
+        when that screen's resolution changes."""
+        screen = self.screen()
+        if screen is not self._screen:
+            if self._screen is not None:
+                try:
+                    self._screen.geometryChanged.disconnect(self._fit_screen)
+                except (RuntimeError, TypeError):
+                    pass  # that screen was unplugged
+            self._screen = screen
+            screen.geometryChanged.connect(self._fit_screen)
+        self.apply_scale(screen_scale(screen.size().width(), screen.size().height())
+                         * TEXT_SIZES[self._text_size][1])
+
+    def set_text_size(self, size: int) -> None:
+        self._text_size = size
+        self._fit_screen()
+
+    def apply_scale(self, scale: float) -> None:
+        if scale == self._scale:
+            return
+        self._scale = scale
+        set_scale(scale)
+        self.setStyleSheet(build_style())
+        # Everything in the sidebar fits; never more than a small projector has.
+        screen = self.screen().availableSize()
+        self.setMinimumSize(min(px(760), screen.width()), min(px(560), screen.height() - px(40)))
+        self.login.apply_scale()
+        self.chat.apply_scale()
 
     def show_login(self) -> None:
         self.stack.setCurrentWidget(self.login)
@@ -761,18 +912,27 @@ class MainWindow(QMainWindow):
             ("ออกจากระบบ", "logout", "logout"),
         ):
             if key == "logout":
+                sizes = QMenu("ขนาดตัวอักษร", menu)
+                menu.addMenu(sizes)
+                sizes.setIcon(make_menu_icon("text", color("text")))
+                for index, (label, _factor) in enumerate(TEXT_SIZES):
+                    choice = sizes.addAction(label)
+                    choice.setIcon(make_menu_icon("check" if index == self._text_size else "", color("text")))
+                    choice.triggered.connect(
+                        lambda _c=False, size=index: callbacks["text_size"](size)
+                    )
                 menu.addSeparator()
             action = menu.addAction(text)
             action.setIcon(
                 make_menu_icon(
                     icon_kind,
-                    "#ff4d5b" if key == "logout" else "#eef7ff",
+                    color("danger" if key == "logout" else "text"),
                 )
             )
             action.triggered.connect(callbacks[key])
         menu.adjustSize()
         position = anchor.mapToGlobal(anchor.rect().topLeft())
-        position.setY(position.y() - menu.sizeHint().height() - 8)
+        position.setY(position.y() - menu.sizeHint().height() - px(8))
         menu.exec(position)
 
     def closeEvent(self, event) -> None:

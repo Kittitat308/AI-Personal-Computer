@@ -153,7 +153,6 @@ class VoiceDeviceMixin:
                 ("Gmail สำหรับกู้คืน (ถ้ามี)", False, False, "Gmail สำหรับกู้คืน"),
             ],
             self.window,
-            compact_actions=True,
             field_actions={2: "ยืนยัน"},
             submit_text="บันทึก",
         )
@@ -220,7 +219,6 @@ class VoiceDeviceMixin:
             ],
             self.window,
             secondary_text="ลืมรหัสผ่าน",
-            compact_secondary_actions=True,
         )
         forgot_password = False
 

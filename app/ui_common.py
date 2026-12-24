@@ -3,6 +3,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import (
+    QEvent,
     QPointF,
     QRectF,
     QSize,
@@ -23,6 +24,7 @@ from PySide6.QtGui import (
     QPixmap,
     QPolygonF,
     QTextCursor,
+    QTextOption,
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -39,7 +41,10 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
+    QSizePolicy,
+    QTextEdit,
     QScrollArea,
     QStackedWidget,
     QVBoxLayout,
@@ -47,96 +52,19 @@ from PySide6.QtWidgets import (
 )
 
 from app.face import FACE_GUIDE_HEIGHT_RATIO, FACE_GUIDE_WIDTH_RATIO
+from app.ui_theme import build_style, color, px, screen_scale, set_scale, styled
 
 
-STYLE = """
-QWidget { background: #020812; color: #f3f7ff; font-family: "Segoe UI", "Noto Sans Thai"; font-size: 16px; }
-QLabel { background: transparent; }
-QFrame#topBar, QFrame#panel, QFrame#composer, QFrame#card { background: #071527; border: 1px solid #1677d2; border-radius: 18px; }
-QFrame#sidebar { background: #030d1a; border: none; }
-QFrame#deviceCard { background: #071527; border: 1px solid #145f9f; border-radius: 14px; }
-QLabel#deviceIcon { color: #eef7ff; font-size: 23px; font-weight: 700; }
-QLabel#activityStatus { color: #dbe9f8; padding: 2px 12px; }
-QLabel#title { font-size: 30px; font-weight: 700; }
-QLabel#pageTitle { font-size: 28px; font-weight: 700; }
-QLabel#muted { color: #9db0c9; }
-QLabel#error { color: #ff6b72; font-size: 13px; min-height: 20px; }
-QLabel#success { color: #43e78f; }
-QPushButton { background: #13243a; border: 1px solid #66809d; border-radius: 14px; padding: 11px 22px; }
-QPushButton:hover { background: rgba(42, 89, 136, 210); border-color: #2e9bff; }
-QPushButton:pressed { background: rgba(25, 70, 116, 235); }
-QPushButton#primary { background: #087cf0; border-color: #1597ff; font-weight: 600; }
-QPushButton#primary:hover { background: #0868c8; border-color: #2e9bff; }
-QPushButton#stop { background: #ff3347; color: white; border-color: #ff5969; font-weight: 700; }
-QPushButton#stop:hover { background: rgba(255, 80, 97, 225); }
-QPushButton#report { background: #d92436; color: white; border: 1px solid #ff5969; border-radius: 14px; padding: 6px 16px; font-weight: 700; }
-QPushButton#report:hover { background: #ff3347; }
-QPushButton#danger, QPushButton#cancel { background: #d93645; color: white; border-color: #f05a67; font-weight: 600; }
-QPushButton#danger:hover, QPushButton#cancel:hover { background: #ad2735; border-color: #ff6d79; }
-QPushButton:disabled { background: #0b1726; color: #71859f; border: 1px solid #344c68; }
-QPushButton#primary:disabled { background: #434c57; color: #aeb8c4; border: 1px solid #697481; }
-QLineEdit { background: #13243a; border: 1px solid #526f91; border-radius: 14px; padding: 12px 16px; min-height: 26px; }
-QComboBox { background:#13243a; border:1px solid #526f91; border-radius:14px; padding:10px 14px; min-height:26px; }
-QComboBox:hover { border-color:#2e9bff; background:#17304d; }
-QComboBox:disabled { color:#8b98a8; background:#46515f; border-color:#687484; }
-QComboBox QAbstractItemView { background:#0b1726; color:#f3f7ff; selection-background-color:#0868c8; }
-QLineEdit:focus { border-color: #2298ff; }
-QPlainTextEdit { background: #13243a; border: 1px solid #526f91; border-radius: 14px; padding: 10px 16px; }
-QPlainTextEdit:focus { border-color: #2298ff; }
-QScrollArea { border: none; background: transparent; }
-QScrollBar:vertical { background: transparent; width: 11px; margin: 4px 2px; }
-QScrollBar::handle:vertical { background: #315f8f; border-radius: 4px; min-height: 48px; }
-QScrollBar::handle:vertical:hover { background: #168bea; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; background: transparent; }
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QScrollBar:horizontal { background: transparent; height: 11px; margin: 2px 4px; }
-QScrollBar::handle:horizontal { background: #315f8f; border-radius: 4px; min-width: 48px; }
-QScrollBar::handle:horizontal:hover { background: #168bea; }
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; background: transparent; }
-QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
-QMenu { background: #071527; border: 1px solid #1677d2; border-radius: 12px; padding: 8px; icon-size: 22px; }
-QMenu::item { padding: 10px 26px; border-radius: 8px; }
-QMenu::item:selected { background: #123765; }
-QPushButton#modeButton { padding: 10px 12px; background: #434c57; border-color: #697481; }
-QPushButton#modeButton:checked { background: #087cf0; border-color: #1597ff; font-weight: 600; }
-QPushButton#modeButton:hover { background: #596572; border-color: #8793a0; }
-QPushButton#modeButton:checked:hover { background: #0868c8; }
-QPushButton#profileButton { padding: 14px 18px; border-color: #168bea; }
-QPushButton#micButton { font-size: 22px; padding: 10px; border-color: #168bea; }
-QPushButton#micButton:disabled { background: #434c57; color: #aeb8c4; border-color: #697481; }
-QPushButton#micButton[recording="true"] { background: #ff3347; border-color: #ff5969; }
-QPushButton#micButton[recording="true"]:hover { background: #c92638; }
-QDialog#popup { background: #f7f9fc; color: #10243a; border: 1px solid #c9d8e8; }
-QDialog#popup QLabel { background: transparent; color: #10243a; }
-QDialog#popup QLabel#muted { color: #52677f; }
-QDialog#popup QLabel#error { color: #d52d3c; }
-QDialog#popup QLineEdit, QDialog#popup QPlainTextEdit { background: white; color: #10243a; border: 1px solid #9eb2c8; }
-QDialog#popup QPushButton { background: #edf3f9; color: #10243a; border: 1px solid #9eb2c8; }
-QDialog#popup QPushButton:hover { background: #dce9f6; border-color: #168bea; }
-QDialog#popup QPushButton#primary { background: #087cf0; color: white; border-color: #1597ff; }
-QDialog#popup QPushButton#primary:hover { background: #0868c8; }
-QDialog#popup QPushButton#primary:disabled { background: #c7ccd2; color: #737c86; border-color: #aeb5bd; }
-QDialog#popup QPushButton#cancel { background: #d93645; color: white; border-color: #f05a67; }
-QDialog#popup QPushButton#cancel:hover { background: #ad2735; border-color: #ff6d79; }
-QDialog#popup QPushButton#secondaryAction { background: #d8eaff; color: #075bb5; border-color: #78aee4; font-weight: 600; }
-QDialog#popup QPushButton#secondaryAction:hover { background: #bddcff; border-color: #168bea; }
-QDialog#popup QPushButton#secondaryAction:disabled { background: #c7ccd2; color: #737c86; border-color: #aeb5bd; }
-QDialog#popup QPushButton#verifyEmail { background: #e5a900; color: #152238; border-color: #f2c94c; font-weight: 700; }
-QDialog#popup QPushButton#verifyEmail:hover { background: #c99000; border-color: #dfb52d; }
-QDialog#popup QPushButton#verifyEmail:disabled { background: #c7ccd2; color: #737c86; border-color: #aeb5bd; }
-QDialog#popup QPushButton#verifiedEmail:disabled { background: #27a85f; color: white; border-color: #3fc879; font-weight: 700; }
-QMessageBox { background: #f7f9fc; }
-QMessageBox QLabel { background: transparent; color: #10243a; }
-QMessageBox QPushButton { background: #edf3f9; color: #10243a; border: 1px solid #9eb2c8; }
-"""
+ICON_DETAIL = 3  # drawn this many times larger, so icons stay sharp on any display scaling
 
 
-def make_icon(kind: str, size: int = 28, color: str = "#eef7ff") -> QIcon:
-    pixmap = QPixmap(size, size)
+def make_icon(kind: str, size: int = 28, color: str = "#ededed") -> QIcon:
+    pixmap = QPixmap(size * ICON_DETAIL, size * ICON_DETAIL)
+    pixmap.setDevicePixelRatio(ICON_DETAIL)
     pixmap.fill(Qt.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.Antialiasing)
-    pen = QPen(QColor(color), max(2.0, size / 12))
+    pen = QPen(QColor(color), max(1.4, size / 15))
     pen.setCapStyle(Qt.RoundCap)
     pen.setJoinStyle(Qt.RoundJoin)
     painter.setPen(pen)
@@ -246,6 +174,27 @@ def make_icon(kind: str, size: int = 28, color: str = "#eef7ff") -> QIcon:
         painter.drawArc(QRectF(4 * scale, 4 * scale, 20 * scale, 20 * scale), 120 * 16, 280 * 16)
         painter.drawLine(QPointF(5 * scale, 4 * scale), QPointF(5 * scale, 10 * scale))
         painter.drawLine(QPointF(5 * scale, 10 * scale), QPointF(11 * scale, 10 * scale))
+    elif kind == "terminal":
+        painter.drawRoundedRect(QRectF(3 * scale, 5 * scale, 22 * scale, 18 * scale), 3 * scale, 3 * scale)
+        painter.drawPolyline([QPointF(8 * scale, 10 * scale), QPointF(12 * scale, 14 * scale),
+                              QPointF(8 * scale, 18 * scale)])
+        painter.drawLine(QPointF(15 * scale, 18 * scale), QPointF(20 * scale, 18 * scale))
+    elif kind == "sidebar":
+        painter.drawRoundedRect(QRectF(3 * scale, 5 * scale, 22 * scale, 18 * scale), 3 * scale, 3 * scale)
+        painter.drawLine(QPointF(11 * scale, 5 * scale), QPointF(11 * scale, 23 * scale))
+    elif kind == "text":
+        painter.drawPolyline([QPointF(4 * scale, 22 * scale), QPointF(10 * scale, 6 * scale),
+                              QPointF(16 * scale, 22 * scale)])
+        painter.drawLine(QPointF(6 * scale, 17 * scale), QPointF(14 * scale, 17 * scale))
+        painter.drawEllipse(QRectF(18 * scale, 15 * scale, 7 * scale, 7 * scale))
+        painter.drawLine(QPointF(25 * scale, 14 * scale), QPointF(25 * scale, 22 * scale))
+    elif kind == "arrow_up":
+        painter.drawLine(QPointF(14 * scale, 23 * scale), QPointF(14 * scale, 5 * scale))
+        painter.drawPolyline([QPointF(7 * scale, 12 * scale), QPointF(14 * scale, 5 * scale),
+                              QPointF(21 * scale, 12 * scale)])
+    elif kind == "stop":
+        painter.setBrush(QColor(color))
+        painter.drawRoundedRect(QRectF(8 * scale, 8 * scale, 12 * scale, 12 * scale), 2 * scale, 2 * scale)
     elif kind == "save":
         painter.drawLine(QPointF(14 * scale, 4 * scale), QPointF(14 * scale, 17 * scale))
         painter.drawLine(QPointF(9 * scale, 12 * scale), QPointF(14 * scale, 17 * scale))
@@ -257,15 +206,22 @@ def make_icon(kind: str, size: int = 28, color: str = "#eef7ff") -> QIcon:
     return QIcon(pixmap)
 
 
-def make_menu_icon(kind: str, color: str = "#eef7ff") -> QIcon:
+def make_menu_icon(kind: str, color: str = "#ededed") -> QIcon:
     """Shift an icon right inside the existing menu slot without moving text."""
-    canvas = QPixmap(22, 22)
+    slot, icon = px(22), px(18)
+    canvas = QPixmap(slot * ICON_DETAIL, slot * ICON_DETAIL)
+    canvas.setDevicePixelRatio(ICON_DETAIL)
     canvas.fill(Qt.transparent)
     painter = QPainter(canvas)
-    source = make_icon(kind, 18, color).pixmap(18, 18)
-    painter.drawPixmap(4, 2, source)
+    make_icon(kind, icon, color).paint(painter, px(4), px(2), icon, icon)
     painter.end()
     return QIcon(canvas)
+
+
+def restyle(widget: QWidget) -> None:
+    """Apply the stylesheet again after an object name or property changed."""
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
 
 
 def clear_layout(layout) -> None:
@@ -294,32 +250,64 @@ class ToggleSwitch(QAbstractButton):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setCheckable(True)
-        self.setFixedSize(54, 30)
         self.setCursor(Qt.PointingHandCursor)
+        self.apply_scale()
+
+    def apply_scale(self) -> None:
+        self.setFixedSize(px(36), px(20))
 
     def paintEvent(self, event) -> None:
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         if not self.isEnabled():
-            track = QColor("#343a43")
-        elif self.isChecked() and self.underMouse():
-            track = QColor("#0868c8")
+            track, knob = color("line"), color("disabled")
         elif self.isChecked():
-            track = QColor("#168bea")
-        elif self.underMouse():
-            track = QColor("#707b87")
+            track, knob = color("solid_hover" if self.underMouse() else "solid"), color("on_solid")
         else:
-            track = QColor("#59636f")
+            track, knob = color("border_strong" if self.underMouse() else "border"), color("text")
+        height = self.height()
         painter.setPen(Qt.NoPen)
-        painter.setBrush(track)
-        painter.drawRoundedRect(QRectF(0, 1, 54, 28), 14, 14)
-        knob_x = 39 if self.isChecked() else 15
-        painter.setBrush(QColor("#f4f8ff") if self.isEnabled() else QColor("#71859f"))
-        painter.drawEllipse(QPointF(knob_x, 15), 11, 11)
+        painter.setBrush(QColor(track))
+        painter.drawRoundedRect(QRectF(self.rect()), height / 2, height / 2)
+        painter.setBrush(QColor(knob))
+        center = self.width() - height / 2 if self.isChecked() else height / 2
+        painter.drawEllipse(QPointF(center, height / 2), height * 0.36, height * 0.36)
 
 
-class FaceCameraPreview(QLabel):
+class CameraView(QLabel):
+    """The camera picture with rounded corners, or a text when there is none."""
+
+    def paintEvent(self, event) -> None:
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        frame = QPainterPath()
+        frame.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), px(16), px(16))
+        painter.fillPath(frame, QColor(color("side")))
+        picture = self.pixmap()
+        if picture.isNull():
+            painter.setPen(QColor(color("muted")))
+            painter.drawText(self.rect(), Qt.AlignCenter | Qt.TextWordWrap, self.text())
+        else:
+            painter.setClipPath(frame)
+            painter.drawPixmap(self.picture_rect(), picture, QRectF(picture.rect()))
+            painter.setClipping(False)
+        painter.setPen(QPen(QColor(color("border")), 1))
+        painter.drawPath(frame)
+
+    def picture_rect(self) -> QRectF:
+        """Where the whole picture fits, in the middle."""
+        picture = self.pixmap()
+        if picture.isNull():
+            return QRectF(self.rect())
+        ratio = min(self.width() / picture.width(), self.height() / picture.height())
+        width, height = picture.width() * ratio, picture.height() * ratio
+        return QRectF((self.width() - width) / 2, (self.height() - height) / 2, width, height)
+
+
+class FaceCameraPreview(CameraView):
     """Camera preview with a stable face-position guide."""
 
     def __init__(self, parent=None):
@@ -334,54 +322,63 @@ class FaceCameraPreview(QLabel):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        color = QColor("#43e78f" if self._scan_complete else "#2e9bff")
-        pen = QPen(color, 3)
-        pen.setStyle(Qt.DashLine)
+        pen = QPen(QColor(color("success" if self._scan_complete else "text")), px(2))
+        pen.setStyle(Qt.SolidLine if self._scan_complete else Qt.DashLine)
         painter.setPen(pen)
-        painter.setBrush(Qt.NoBrush)
-        guide_width = self.width() * FACE_GUIDE_WIDTH_RATIO
-        guide_height = self.height() * FACE_GUIDE_HEIGHT_RATIO
-        guide = QRectF(
-            (self.width() - guide_width) / 2,
-            (self.height() - guide_height) / 2,
-            guide_width,
-            guide_height,
-        )
-        painter.drawEllipse(guide)
+        area = self.picture_rect()
+        width, height = area.width() * FACE_GUIDE_WIDTH_RATIO, area.height() * FACE_GUIDE_HEIGHT_RATIO
+        painter.drawEllipse(area.center(), width / 2, height / 2)
 
 
 class ProfileButton(QAbstractButton):
+    """The user's initial and name; only the initial when the sidebar is folded."""
+
     def __init__(self, nickname: str = "ผู้ใช้", parent=None):
         super().__init__(parent)
         self.nickname = nickname
+        self.collapsed = False
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(54)
-        self.set_nickname(nickname)
+        self.apply_scale()
+
+    def apply_scale(self) -> None:
+        self.setFixedHeight(px(44))
+        self.update()
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        self.collapsed = collapsed
+        self.setToolTip(self.nickname if collapsed else "")
+        self.update()
 
     def set_nickname(self, nickname: str) -> None:
         self.nickname = nickname or "ผู้ใช้"
-        metrics = QFontMetrics(self.font())
-        width = min(230, max(150, metrics.horizontalAdvance(self.nickname) + 94))
-        self.setFixedWidth(width)
-        self.update()
+        self.set_collapsed(self.collapsed)
+
+    def _initial(self) -> str:
+        # A Thai name can start with a vowel written before its consonant (เ แ โ ใ ไ).
+        letters = self.nickname.lstrip("เแโใไ ") or self.nickname
+        return letters[:1].upper()
 
     def paintEvent(self, event) -> None:
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        background = QColor("#1a3555") if self.underMouse() else QColor("#13243a")
-        painter.setPen(QPen(QColor("#2e9bff") if self.underMouse() else QColor("#168bea"), 1.5))
-        painter.setBrush(background)
-        painter.drawRoundedRect(QRectF(1, 1, self.width() - 2, self.height() - 2), 14, 14)
-
-        icon_rect = QRectF(15, (self.height() - 23) / 2, 23, 23).toRect()
-        make_icon("user", 23).paint(painter, icon_rect)
-
-        painter.setPen(QColor("#f3f7ff"))
-        painter.drawText(self.rect(), Qt.AlignCenter, self.nickname)
-
-        arrow_x = self.width() - 22
-        arrow_y = self.height() / 2
-        painter.setPen(QPen(QColor("#f3f7ff"), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        painter.drawLine(QPointF(arrow_x - 7, arrow_y + 4), QPointF(arrow_x, arrow_y - 4))
-        painter.drawLine(QPointF(arrow_x, arrow_y - 4), QPointF(arrow_x + 7, arrow_y + 4))
+        if self.underMouse():
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(color("hover")))
+            painter.drawRoundedRect(QRectF(self.rect()), px(8), px(8))
+        size = px(30)
+        left = (self.width() - size) / 2 if self.collapsed else px(8)
+        avatar = QRectF(left, (self.height() - size) / 2, size, size)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(color("border")))
+        painter.drawEllipse(avatar)
+        painter.setPen(QColor(color("text")))
+        painter.drawText(avatar, Qt.AlignCenter, self._initial())
+        if self.collapsed:
+            return
+        text = QRectF(avatar.right() + px(10), 0, self.width() - avatar.right() - px(40), self.height())
+        name = QFontMetrics(self.font()).elidedText(self.nickname, Qt.ElideRight, int(text.width()))
+        painter.drawText(text, Qt.AlignVCenter | Qt.AlignLeft, name)
+        x, y, arm = self.width() - px(16), self.height() / 2, px(4)
+        painter.setPen(QPen(QColor(color("muted")), px(2), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPolyline([QPointF(x - arm, y + arm / 2), QPointF(x, y - arm / 2), QPointF(x + arm, y + arm / 2)])

@@ -22,6 +22,7 @@ class ChatMixin:
                     self.database.get_device_settings,
                     user_id,
                 )
+                self.window.set_text_size(settings.text_size)
                 self.state.voice_mode = "normal"
                 self.window.chat.set_voice_mode("normal")
                 self.login_timer.stop()
@@ -252,12 +253,13 @@ class ChatMixin:
 
     def _restore_skill(self, skill_id: str, source: str) -> None:
         name = "ฉบับที่บันทึกไว้" if source == "saved" else "ฉบับเริ่มต้นของระบบ"
-        answer = QMessageBox.question(
-            self.skills_dialog,
+        dialog = ConfirmDialog(
             "คืนค่า Skill",
             f"คืนค่า {skill_id} เป็น{name}? ฉบับที่ใช้อยู่ตอนนี้จะหายไป ถ้ายังไม่ได้บันทึก",
+            "คืนค่า",
+            self.skills_dialog,
         )
-        if answer == QMessageBox.Yes:
+        if dialog.exec():
             asyncio.create_task(self._restore_skill_async(skill_id, source, name))
 
     async def _restore_skill_async(self, skill_id: str, source: str, name: str) -> None:
@@ -334,8 +336,13 @@ class ChatMixin:
                 "face": self.manage_face,
                 "password": self.change_password,
                 "logout": self.logout,
+                "text_size": self.change_text_size,
             },
         )
+
+    def change_text_size(self, size: int) -> None:
+        self.database.set_text_size(self.state.current_user_id, size)
+        self.window.set_text_size(size)
 
     def _operation_finished(self, task: asyncio.Task) -> None:
         if self.current_operation is task:

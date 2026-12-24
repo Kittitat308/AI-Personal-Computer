@@ -1,28 +1,98 @@
 from app.ui_common import *
 
-class LoadingDialog(QDialog):
-    def __init__(self, title: str, message: str, parent=None):
+class PopupDialog(QDialog):
+    """A black card in the middle of the window, without the system's title bar.
+    ``self.card`` is its layout. It is never larger than the screen."""
+
+    def __init__(self, parent=None, width: int = 440):
         super().__init__(parent)
         self.setObjectName("popup")
         self.setModal(True)
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
-        self.setFixedWidth(430)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 28, 32, 28)
-        self.title = QLabel(title)
-        self.title.setObjectName("pageTitle")
-        self.message = QLabel(message)
-        self.message.setObjectName("muted")
-        self.message.setWordWrap(True)
-        layout.addWidget(self.title)
-        layout.addSpacing(12)
-        layout.addWidget(self.message)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        window = parent.window() if parent is not None else self
+        screen = window.screen().availableSize()
+        self.setFixedWidth(min(px(width), screen.width() - px(24)))
+        self.setMaximumHeight(screen.height() - px(24))
+        self.card = QVBoxLayout(self)
+        self.card.setContentsMargins(px(28), px(24), px(28), px(24))
+        self.card.setSpacing(0)
+
+    def paintEvent(self, event) -> None:
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(color("border")), 1))
+        painter.setBrush(QColor(color("raised")))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), px(16), px(16))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        for button in self.findChildren(QPushButton):
+            button.setCursor(Qt.PointingHandCursor)
+        self._center()
+
+    def event(self, event) -> bool:
+        handled = super().event(event)
+        # A longer text came in: Qt does not make an open dialog higher for wrapped lines.
+        if event.type() == QEvent.LayoutRequest and self.isVisible():
+            if self.card.heightForWidth(self.width()) > self.height() < self.maximumHeight():
+                self.adjustSize()
+                self._center()
+        return handled
+
+    def _center(self) -> None:
+        """Again after a size change; Qt centers only the first size."""
+        if self.parentWidget() is not None:
+            middle = self.parentWidget().window().geometry().center()
+            self.move(middle.x() - self.width() // 2, middle.y() - self.height() // 2)
+
+    def add_heading(self, title: str, hint: str = "") -> QLabel:
+        heading = QLabel(title)
+        heading.setObjectName("pageTitle")
+        heading.setWordWrap(True)
+        self.card.addWidget(heading)
+        if hint:
+            self.card.addSpacing(px(6))
+            self.card.addWidget(self.muted_label(hint))
+        self.card.addSpacing(px(18))
+        return heading
+
+    @staticmethod
+    def muted_label(text: str = "") -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("muted")
+        label.setWordWrap(True)
+        return label
+
+    @staticmethod
+    def button_row() -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(px(10))
+        return row
+
+
+class LoadingDialog(PopupDialog):
+    def __init__(self, title: str, message: str, parent=None):
+        super().__init__(parent, 420)
+        self.title = self.add_heading(title)
+        self.message = self.muted_label(message)
+        self.card.addWidget(self.message)
+        self.card.addSpacing(px(18))
+        progress = QProgressBar()
+        progress.setRange(0, 0)  # moves until the dialog closes
+        progress.setTextVisible(False)
+        progress.setFixedHeight(px(4))
+        self.card.addWidget(progress)
 
     def update_message(self, message: str) -> None:
         self.message.setText(message)
 
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        event.accept()  # Esc must not close it while the work goes on
 
-class FormDialog(QDialog):
+
+class FormDialog(PopupDialog):
     submitted = Signal(list)
     secondary_requested = Signal()
     field_action_requested = Signal(int)
@@ -33,15 +103,10 @@ class FormDialog(QDialog):
         fields: list[tuple],
         parent=None,
         secondary_text: str | None = None,
-        compact_actions: bool = False,
-        compact_secondary_actions: bool = False,
         field_actions: dict[int, str] | None = None,
         submit_text: str = "ยืนยัน",
     ):
-        super().__init__(parent)
-        self.setObjectName("popup")
-        self.setModal(True)
-        self.setMinimumWidth(560)
+        super().__init__(parent, 480)
         self.inputs: list[QLineEdit] = []
         self.field_labels: list[str] = []
         self.required_fields: list[bool] = []
@@ -49,13 +114,19 @@ class FormDialog(QDialog):
         self.field_action_buttons: dict[int, QPushButton] = {}
         self.field_verified_values: dict[int, str] = {}
         field_actions = field_actions or {}
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(34, 30, 34, 30)
-        heading = QLabel(title)
-        heading.setObjectName("pageTitle")
-        heading.setAlignment(Qt.AlignCenter)
-        outer.addWidget(heading)
-        outer.addSpacing(24)
+        self.add_heading(title)
+        # Only the fields scroll when the screen is too low; the buttons stay in view.
+        self.fields = QWidget()
+        self.fields.setObjectName("plain")
+        outer = QVBoxLayout(self.fields)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.fields_scroll = QScrollArea()
+        self.fields_scroll.setObjectName("plainScroll")
+        self.fields_scroll.setWidgetResizable(True)
+        self.fields_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.fields_scroll.setWidget(self.fields)
+        self.card.addWidget(self.fields_scroll, 1)
         for field_spec in fields:
             if len(field_spec) == 2:
                 label_text, secret = field_spec
@@ -74,14 +145,17 @@ class FormDialog(QDialog):
             self.field_labels.append(label_text)
             self.required_fields.append(required)
             label_row = QHBoxLayout()
-            label_row.setSpacing(5)
-            label_row.addWidget(QLabel(label_text))
+            label_row.setSpacing(px(4))
+            label = QLabel(label_text)
+            label.setObjectName("fieldLabel")
+            label_row.addWidget(label)
             if show_required_marker:
                 required_marker = QLabel("*")
-                required_marker.setObjectName("error")
+                required_marker.setObjectName("fieldRequired")
                 label_row.addWidget(required_marker)
             label_row.addStretch()
             outer.addLayout(label_row)
+            outer.addSpacing(px(6))
             field = QLineEdit()
             field.setPlaceholderText(placeholder)
             if secret:
@@ -90,11 +164,11 @@ class FormDialog(QDialog):
             field_index = len(self.inputs) - 1
             if field_index in field_actions:
                 field_row = QHBoxLayout()
-                field_row.setSpacing(10)
+                field_row.setSpacing(px(8))
                 field_row.addWidget(field, 1)
                 action = QPushButton(field_actions[field_index])
                 action.setObjectName("verifyEmail")
-                action.setFixedWidth(120)
+                action.setFixedWidth(px(112))
                 action.setEnabled(False)
                 action.clicked.connect(
                     lambda _checked=False, index=field_index:
@@ -107,17 +181,20 @@ class FormDialog(QDialog):
                 outer.addWidget(field)
             error = QLabel("")
             error.setObjectName("error")
-            error.setFixedHeight(20)
+            error.setMinimumHeight(px(24))
+            error.setWordWrap(True)
             self.field_errors.append(error)
             outer.addWidget(error)
         self.error = QLabel("")
         self.error.setObjectName("error")
-        outer.addWidget(self.error)
-        buttons = QHBoxLayout()
+        self.error.setWordWrap(True)
+        self.card.addWidget(self.error)
+        self.card.addSpacing(px(8))
+        buttons = self.button_row()
         cancel = QPushButton("ยกเลิก")
-        cancel.setObjectName("cancel")
         self.submit_button = QPushButton(submit_text)
         self.submit_button.setObjectName("primary")
+        self.submit_button.setDefault(True)
         self.submit_button.setEnabled(False)
         cancel.clicked.connect(self.reject)
         self.submit_button.clicked.connect(
@@ -135,25 +212,34 @@ class FormDialog(QDialog):
             )
         if secondary_text:
             secondary = QPushButton(secondary_text)
-            secondary.setObjectName("secondaryAction")
-            if compact_secondary_actions:
-                secondary.setFixedWidth(160)
-                cancel.setFixedWidth(120)
-                self.submit_button.setFixedWidth(120)
+            secondary.setObjectName("linkButton")
+            secondary.setAutoDefault(False)
             secondary.clicked.connect(self.secondary_requested)
             buttons.addWidget(secondary)
-            buttons.addStretch()
-        elif compact_actions:
-            cancel.setFixedWidth(190)
-            self.submit_button.setFixedWidth(190)
-            buttons.addStretch()
-        buttons.addWidget(cancel)
-        if compact_actions and not secondary_text:
-            buttons.addSpacing(72)
-        buttons.addWidget(self.submit_button)
-        if compact_actions and not secondary_text:
-            buttons.addStretch()
-        outer.addLayout(buttons)
+        cancel.setAutoDefault(False)
+        for action in self.field_action_buttons.values():
+            action.setAutoDefault(False)
+        buttons.addStretch()
+        for button in (cancel, self.submit_button):
+            button.setMinimumWidth(px(104))
+            buttons.addWidget(button)
+        self.card.addLayout(buttons)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._fit_fields()
+        if self.inputs:
+            self.inputs[0].setFocus(Qt.OtherFocusReason)
+
+    def _fit_fields(self) -> None:
+        # A scroll area asks for little height; ask for all the fields.
+        width = self.width() - 2 * px(28)
+        self.fields.ensurePolished()
+        needed = max(self.fields.sizeHint().height(), self.fields.heightForWidth(width))
+        others = self.sizeHint().height() - self.fields_scroll.sizeHint().height()
+        self.fields_scroll.setMinimumHeight(min(needed, max(px(120), self.maximumHeight() - others)))
+        self.adjustSize()
+        self._center()
 
     def _update_submit_enabled(self) -> None:
         required_complete = bool(self.inputs) and all(
@@ -188,8 +274,7 @@ class FormDialog(QDialog):
             button.setText("ยืนยัน")
             button.setObjectName("verifyEmail")
             button.setEnabled(bool(current_value))
-        button.style().unpolish(button)
-        button.style().polish(button)
+        restyle(button)
         self._update_submit_enabled()
 
     def is_field_verified(self, index: int) -> bool:
@@ -207,8 +292,7 @@ class FormDialog(QDialog):
         button.setText("ยืนยันแล้ว" if verified else "ยืนยัน")
         button.setObjectName("verifiedEmail" if verified else "verifyEmail")
         button.setEnabled(bool(text.strip()) and not verified)
-        button.style().unpolish(button)
-        button.style().polish(button)
+        restyle(button)
         self._update_submit_enabled()
 
     def _clear_field_error(self, index: int) -> None:
@@ -267,6 +351,8 @@ class FormDialog(QDialog):
             if 0 <= target < len(self.field_errors):
                 self.field_errors[target].setText(text)
         self.error.setText(general_error)
+        if self.isVisible():
+            self._fit_fields()
 
 
 class LoginPage(QWidget):
@@ -275,43 +361,57 @@ class LoginPage(QWidget):
 
     def __init__(self):
         super().__init__()
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(80, 38, 80, 54)
+        self.page = QVBoxLayout(self)
         heading = QLabel("AI Personal Computer")
         heading.setObjectName("title")
         heading.setAlignment(Qt.AlignCenter)
-        outer.addWidget(heading)
-        outer.addSpacing(24)
-        self.camera = QLabel("ไม่พบกล้อง")
-        self.camera.setAlignment(Qt.AlignCenter)
-        self.camera.setMinimumSize(720, 420)
-        self.camera.setMaximumSize(900, 520)
-        self.camera.setStyleSheet("background:#09131e; border:1px solid #52708e; border-radius:20px;")
-        outer.addWidget(self.camera, alignment=Qt.AlignCenter)
+        self.camera = CameraView("ไม่พบกล้อง")
         self.status = QLabel("มองกล้องเพื่อเข้าสู่ระบบ")
         self.status.setAlignment(Qt.AlignCenter)
         self.status.setObjectName("muted")
-        outer.addWidget(self.status)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(20)
-        register = QPushButton("สมัครบัญชี")
-        register.setObjectName("primary")
-        sign_in = QPushButton("ลงชื่อเข้าใช้")
-        register.clicked.connect(self.register_requested)
-        sign_in.clicked.connect(self.sign_in_requested)
-        buttons.addStretch()
-        buttons.addWidget(register)
-        buttons.addWidget(sign_in)
-        buttons.addStretch()
-        outer.addLayout(buttons)
+        self.status.setWordWrap(True)
+        self.sign_in_button = QPushButton("ลงชื่อเข้าใช้")
+        self.sign_in_button.setObjectName("primary")
+        self.register_button = QPushButton("สมัครบัญชี")
+        self.register_button.clicked.connect(self.register_requested)
+        self.sign_in_button.clicked.connect(self.sign_in_requested)
+        self.buttons = QHBoxLayout()
+        self.buttons.addStretch()
+        self.buttons.addWidget(self.register_button)
+        self.buttons.addWidget(self.sign_in_button)
+        self.buttons.addStretch()
+        self.page.addStretch()
+        self.page.addWidget(heading)
+        self.page.addWidget(self.camera, alignment=Qt.AlignCenter)
+        self.page.addWidget(self.status)
+        self.page.addLayout(self.buttons)
+        self.page.addStretch()
+        self.apply_scale()
+
+    def apply_scale(self) -> None:
+        self.page.setContentsMargins(px(24), px(20), px(24), px(20))
+        self.page.setSpacing(px(20))
+        self.buttons.setSpacing(px(12))
+        for button in (self.register_button, self.sign_in_button):
+            button.setFixedSize(px(170), px(44))
+            button.setCursor(Qt.PointingHandCursor)
+        self._fit_camera()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_camera()
+
+    def _fit_camera(self) -> None:
+        """16:9, as large as the page leaves room for."""
+        height = min(self.height() - px(250), px(460), (self.width() - px(48)) * 9 // 16)
+        height = max(px(180), height)
+        self.camera.setFixedSize(height * 16 // 9, height)
 
     def show_frame(self, pixmap: QPixmap) -> None:
-        self.camera.setPixmap(
-            pixmap.scaled(self.camera.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        )
+        self.camera.setPixmap(pixmap)
 
 
-class FaceScanDialog(QDialog):
+class FaceScanDialog(PopupDialog):
     next_requested = Signal()
     retry_requested = Signal()
 
@@ -323,33 +423,24 @@ class FaceScanDialog(QDialog):
         show_next_button: bool = True,
         show_retry_button: bool = True,
     ):
-        super().__init__(parent)
-        self.setObjectName("popup")
-        self.setModal(True)
-        self.setMinimumWidth(680)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(34, 28, 34, 30)
-        title = QLabel(title_text)
-        title.setObjectName("pageTitle")
-        title.setAlignment(Qt.AlignCenter)
-        layout.addWidget(title)
+        super().__init__(parent, 620)
+        self.add_heading(title_text)
         self._complete = False
         self._initial_status = status_text
         self.camera = FaceCameraPreview()
-        self.camera.setMinimumSize(600, 340)
-        self.camera.setAlignment(Qt.AlignCenter)
-        self.camera.setStyleSheet("background:#09131e; border:1px solid #2e9bff; border-radius:18px;")
-        layout.addWidget(self.camera)
+        width = min(self.width() - 2 * px(28), (self.maximumHeight() - px(220)) * 16 // 9)
+        self.camera.setFixedSize(width, width * 9 // 16)
+        self.card.addWidget(self.camera, alignment=Qt.AlignCenter)
+        self.card.addSpacing(px(14))
         self.status = QLabel(status_text)
         self.status.setAlignment(Qt.AlignCenter)
         self.status.setObjectName("muted")
-        layout.addWidget(self.status)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(10)
+        self.status.setWordWrap(True)
+        self.card.addWidget(self.status)
+        self.card.addSpacing(px(18))
+        buttons = self.button_row()
         cancel = QPushButton("ยกเลิก")
-        cancel.setObjectName("cancel")
         self.retry_button = QPushButton("ลองอีกครั้ง")
-        self.retry_button.setObjectName("secondaryAction")
         self.retry_button.setEnabled(False)
         self.retry_button.setVisible(show_retry_button)
         self.next_button = QPushButton("ยืนยัน")
@@ -359,30 +450,26 @@ class FaceScanDialog(QDialog):
         cancel.clicked.connect(self.reject)
         self.retry_button.clicked.connect(self.retry_requested)
         self.next_button.clicked.connect(self.next_requested)
-        buttons.addWidget(cancel, 1)
-        buttons.addStretch(1)
-        buttons.addWidget(self.retry_button, 1)
-        buttons.addWidget(self.next_button, 1)
-        layout.addLayout(buttons)
+        buttons.addWidget(cancel)
+        buttons.addStretch()
+        buttons.addWidget(self.retry_button)
+        buttons.addWidget(self.next_button)
+        for button in (cancel, self.retry_button, self.next_button):
+            button.setMinimumWidth(px(104))
+        self.card.addLayout(buttons)
 
     def show_frame(self, pixmap: QPixmap) -> None:
-        if self._complete:
-            return
-        self.camera.setPixmap(
-            pixmap.scaled(self.camera.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        )
+        if not self._complete:
+            self.camera.setPixmap(pixmap)
 
     def set_complete(self, pixmap: QPixmap | None = None) -> None:
         self._complete = True
         if pixmap is not None:
-            self.camera.setPixmap(
-                pixmap.scaled(self.camera.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            )
+            self.camera.setPixmap(pixmap)
         self.camera.set_scan_complete(True)
         self.status.setText("สแกนใบหน้าสำเร็จ")
         self.status.setObjectName("success")
-        self.status.style().unpolish(self.status)
-        self.status.style().polish(self.status)
+        restyle(self.status)
         self.retry_button.setEnabled(True)
         self.next_button.setEnabled(True)
 
@@ -391,85 +478,59 @@ class FaceScanDialog(QDialog):
         self.camera.set_scan_complete(False)
         self.status.setText(self._initial_status)
         self.status.setObjectName("muted")
-        self.status.style().unpolish(self.status)
-        self.status.style().polish(self.status)
+        restyle(self.status)
         self.retry_button.setEnabled(False)
         self.next_button.setEnabled(False)
 
 
-class OtpDialog(QDialog):
+class OtpDialog(PopupDialog):
     code_completed = Signal(str)
     resend_requested = Signal()
 
     def __init__(self, masked_email: str, parent=None):
-        super().__init__(parent)
-        self.setObjectName("popup")
-        self.setModal(True)
-        self.setMinimumWidth(680)
+        super().__init__(parent, 480)
         self.setFocusPolicy(Qt.StrongFocus)
         self._submitting = False
         self._remaining_seconds = 0
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(42, 34, 42, 32)
-        heading = QLabel("ยืนยันอีเมล")
-        heading.setObjectName("pageTitle")
-        heading.setAlignment(Qt.AlignCenter)
-        description = QLabel(
-            f"กรอกรหัส 6 หลักที่ส่งไปยัง {masked_email}"
+        self.add_heading(
+            "ยืนยันอีเมล",
+            f"กรอกรหัส 6 หลักที่ส่งไปยัง {masked_email}\nรหัสจะหมดอายุใน 10 นาที",
         )
-        description.setAlignment(Qt.AlignCenter)
-        description.setWordWrap(True)
-        layout.addWidget(heading)
-        layout.addSpacing(14)
-        layout.addWidget(description)
-        layout.addSpacing(24)
-
         code_row = QHBoxLayout()
-        code_row.setSpacing(12)
-        code_row.addStretch()
+        code_row.setSpacing(px(8))
         self.code_inputs: list[QLabel] = []
         for _index in range(6):
             field = QLabel("")
-            field.setFixedSize(66, 72)
+            field.setObjectName("otpDigit")
+            field.setFixedHeight(px(60))
             field.setAlignment(Qt.AlignCenter)
             self.code_inputs.append(field)
-            code_row.addWidget(field)
-        code_row.addStretch()
-        layout.addLayout(code_row)
-
+            code_row.addWidget(field, 1)
+        self.card.addLayout(code_row)
         self.error = QLabel("")
         self.error.setObjectName("error")
-        self.error.setFixedHeight(22)
-        self.error.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self.error)
-        expires = QLabel("รหัสจะหมดอายุใน 10 นาที")
-        expires.setObjectName("muted")
-        expires.setAlignment(Qt.AlignCenter)
-        layout.addWidget(expires)
-        layout.addSpacing(24)
+        self.error.setWordWrap(True)
+        self.card.addSpacing(px(8))
+        self.card.addWidget(self.error)
+        self.card.addSpacing(px(8))
 
-        buttons = QHBoxLayout()
-        cancel = QPushButton("ยกเลิก")
-        cancel.setObjectName("cancel")
-        cancel.setFixedWidth(210)
-        cancel.setFocusPolicy(Qt.NoFocus)
+        buttons = self.button_row()
         self.resend_button = QPushButton("ส่งรหัสอีกครั้ง")
-        self.resend_button.setObjectName("secondaryAction")
-        self.resend_button.setFixedWidth(210)
+        self.resend_button.setObjectName("linkButton")
         self.resend_button.setFocusPolicy(Qt.NoFocus)
-        cancel.clicked.connect(self.reject)
-        self.resend_button.clicked.connect(self._request_resend)
-        buttons.addStretch()
-        buttons.addWidget(cancel)
-        buttons.addSpacing(72)
-        buttons.addWidget(self.resend_button)
-        buttons.addStretch()
-        layout.addLayout(buttons)
         self.countdown = QLabel("")
         self.countdown.setObjectName("muted")
-        self.countdown.setAlignment(Qt.AlignRight)
-        layout.addWidget(self.countdown)
+        cancel = QPushButton("ยกเลิก")
+        cancel.setMinimumWidth(px(104))
+        cancel.setFocusPolicy(Qt.NoFocus)
+        cancel.clicked.connect(self.reject)
+        self.resend_button.clicked.connect(self._request_resend)
+        buttons.addWidget(self.resend_button)
+        buttons.addWidget(self.countdown)
+        buttons.addStretch()
+        buttons.addWidget(cancel)
+        self.card.addLayout(buttons)
 
         self.timer = QTimer(self)
         self.timer.setInterval(1_000)
@@ -521,20 +582,9 @@ class OtpDialog(QDialog):
             -1,
         )
         for index, field in enumerate(self.code_inputs):
-            if self._submitting:
-                border = "#aeb5bd"
-                width = 1
-            elif index == active_index:
-                border = "#168bea"
-                width = 3
-            else:
-                border = "#9ebfe3"
-                width = 1
-            field.setStyleSheet(
-                "background:#ffffff; color:#10243a; border:"
-                f"{width}px solid {border}; border-radius:12px; "
-                "font-size:28px; font-weight:600;"
-            )
+            field.setProperty("active", index == active_index and not self._submitting)
+            field.setEnabled(not self._submitting)
+            restyle(field)
 
     def reset_code(self, message: str) -> None:
         self._submitting = False
@@ -580,30 +630,56 @@ class OtpDialog(QDialog):
 
     def _update_countdown(self) -> None:
         self.countdown.setText(
-            f"ส่งได้อีกครั้งใน {self._remaining_seconds} วินาที"
+            f"ได้ใน {self._remaining_seconds} วินาที"
         )
 
 
-class NoticeDialog(QDialog):
+class NoticeDialog(PopupDialog):
     def __init__(self, title: str, message: str, parent=None, error: bool = False):
         super().__init__(parent)
-        self.setObjectName("popup")
-        self.setModal(True)
-        self.setMinimumWidth(440)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 26, 30, 24)
-        heading = QLabel(title)
-        heading.setObjectName("pageTitle")
-        heading.setStyleSheet("color:#d52d3c;" if error else "color:#10243a;")
-        message_label = QLabel(message)
-        message_label.setWordWrap(True)
-        message_label.setObjectName("muted")
+        heading = self.add_heading(title)
+        if error:
+            heading.setProperty("error", True)
+        # A long list of errors scrolls, so the button stays on the screen.
+        text = QTextEdit()
+        text.setObjectName("notice")
+        text.setReadOnly(True)
+        text.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        text.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        text.document().setDocumentMargin(0)
+        text.setPlainText(message)
+        text.ensurePolished()
+        text.document().setDefaultFont(text.font())
+        text.document().setTextWidth(self.width() - 2 * px(28))
+        needed = int(text.document().size().height()) + px(4)
+        text.setFixedHeight(min(needed, self.maximumHeight() - px(190)))
+        self.card.addWidget(text)
+        self.card.addSpacing(px(22))
         close_button = QPushButton("ตกลง")
         close_button.setObjectName("primary")
+        close_button.setMinimumWidth(px(104))
         close_button.clicked.connect(self.accept)
-        layout.addWidget(heading)
-        layout.addSpacing(10)
-        layout.addWidget(message_label)
-        layout.addSpacing(18)
-        layout.addWidget(close_button, alignment=Qt.AlignRight)
+        self.card.addWidget(close_button, alignment=Qt.AlignRight)
 
+
+class ConfirmDialog(PopupDialog):
+    """Accepted only when the user presses the confirm button."""
+
+    def __init__(self, title: str, message: str, confirm_text: str, parent=None):
+        super().__init__(parent)
+        self.add_heading(title)
+        self.card.addWidget(self.muted_label(message))
+        self.card.addSpacing(px(22))
+        buttons = self.button_row()
+        cancel = QPushButton("ยกเลิก")
+        cancel.setDefault(True)
+        confirm = QPushButton(confirm_text)
+        confirm.setObjectName("primary")
+        confirm.setAutoDefault(False)
+        cancel.clicked.connect(self.reject)
+        confirm.clicked.connect(self.accept)
+        buttons.addStretch()
+        for button in (cancel, confirm):
+            button.setMinimumWidth(px(104))
+            buttons.addWidget(button)
+        self.card.addLayout(buttons)

@@ -25,6 +25,7 @@ class DeviceSettings:
     camera_enabled: bool
     tts_enabled: bool
     claude_enabled: bool = False
+    text_size: int = 0  # 0 normal, 1 large, 2 very large
 
 
 USERNAME_PATTERN = re.compile(r"^[a-z][a-z0-9]{0,31}$")
@@ -161,6 +162,11 @@ class Database:
                     "ALTER TABLE device_settings ADD COLUMN claude_enabled INTEGER NOT NULL "
                     "DEFAULT 0 CHECK (claude_enabled IN (0, 1))"
                 )
+            if "text_size" not in device_columns:
+                connection.execute(
+                    "ALTER TABLE device_settings ADD COLUMN text_size INTEGER NOT NULL "
+                    "DEFAULT 0 CHECK (text_size IN (0, 1, 2))"
+                )
 
     @staticmethod
     def _enforce_linux_username_rules(connection: sqlite3.Connection) -> None:
@@ -287,7 +293,7 @@ class Database:
             row = connection.execute(
                 """
                 SELECT user_id, microphone_enabled, camera_enabled, tts_enabled,
-                       claude_enabled
+                       claude_enabled, text_size
                 FROM device_settings
                 WHERE user_id = ?
                 """,
@@ -301,7 +307,15 @@ class Database:
             camera_enabled=bool(row["camera_enabled"]),
             tts_enabled=bool(row["tts_enabled"]),
             claude_enabled=bool(row["claude_enabled"]),
+            text_size=int(row["text_size"]),
         )
+
+    def set_text_size(self, user_id: int, size: int) -> None:
+        with self._lock, self._connection() as connection:
+            connection.execute(
+                "UPDATE device_settings SET text_size = ? WHERE user_id = ?",
+                (size, user_id),
+            )
 
     def update_device_setting(self, user_id: int, device: str, enabled: bool) -> None:
         column = DEVICE_SETTING_COLUMNS.get(device)

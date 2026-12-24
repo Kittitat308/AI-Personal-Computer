@@ -406,7 +406,6 @@ class AccountMixin:
                 ("Gmail สำหรับกู้คืน (ถ้ามี)", False, False, "Gmail สำหรับกู้คืน"),
             ],
             self.window,
-            compact_actions=True,
             field_actions={4: "ยืนยัน"},
         )
         dialog.field_action_requested.connect(
@@ -458,8 +457,8 @@ class AccountMixin:
             self._restore_camera_after_account_dialog(camera_was_enabled)
 
     def _suspend_camera_for_account_dialog(self) -> bool:
-        was_enabled = self.state.camera_enabled
-        if not was_enabled:
+        # Only the login page looks for faces to sign in; in a chat the camera stays on.
+        if not self.state.camera_enabled or self.state.logged_in:
             return False
         self.preview_timer.stop()
         self.login_timer.stop()
@@ -527,6 +526,7 @@ class AccountMixin:
             self.latest_frame = None
             self.window.chat.clear_messages()
             self.window.chat.set_nickname("")
+            self.window.set_text_size(0)
             errors.extend(await self._prepare_login_services())
             self._refresh_settings()
             self.window.login.camera.setText(
