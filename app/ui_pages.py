@@ -9,7 +9,7 @@ from app.ui_dialogs import (
 )
 
 
-REPORT_BUTTON_MS = 10_000
+REPORT_BUTTON_SECONDS = 10
 
 
 class ChatPage(QWidget):
@@ -170,9 +170,9 @@ class ChatPage(QWidget):
         self.report_button.setVisible(False)
         self.report_button.clicked.connect(self._report)
         self.report_timer = QTimer(self)
-        self.report_timer.setSingleShot(True)
-        self.report_timer.setInterval(REPORT_BUTTON_MS)
-        self.report_timer.timeout.connect(self.hide_report_button)
+        self.report_timer.setInterval(1000)
+        self.report_timer.timeout.connect(self._count_report_down)
+        self.report_seconds = 0
         status_row = QHBoxLayout()
         status_row.addWidget(self.activity_status, 1)
         status_row.addWidget(self.report_button)
@@ -188,8 +188,22 @@ class ChatPage(QWidget):
             self._submit()
 
     def show_report_button(self) -> None:
+        self.report_seconds = REPORT_BUTTON_SECONDS
+        self._show_report_seconds()
+        # Wide enough for the first number, so it does not shrink while counting.
+        self.report_button.setMinimumWidth(self.report_button.sizeHint().width())
         self.report_button.setVisible(True)
         self.report_timer.start()
+
+    def _show_report_seconds(self) -> None:
+        self.report_button.setText(f"รายงานปัญหา ({self.report_seconds})")
+
+    def _count_report_down(self) -> None:
+        self.report_seconds -= 1
+        if self.report_seconds > 0:
+            self._show_report_seconds()
+        else:
+            self.hide_report_button()
 
     def hide_report_button(self) -> None:
         self.report_timer.stop()

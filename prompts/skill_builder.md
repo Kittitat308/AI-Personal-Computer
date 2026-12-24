@@ -17,10 +17,14 @@ first time.
   English (see "Names in English"). Edit it there when a request needs it.
 - Change only the skills the request needs. Never delete a skill folder.
 - When you finish, reply with one JSON object and nothing else:
-  - `{"status": "done", "summary": "<one Thai sentence for the user>"}`
-  - `{"status": "cannot", "reason": "<one Thai sentence: why>"}`
-  - `{"status": "no_change", "reason": "<one Thai sentence: why>"}`, only
+  - `{"status": "done", "summary": "แก้ไขเรื่อง<topic>เสร็จแล้วครับ"}`
+  - `{"status": "cannot", "reason": "แก้ไขเรื่อง<topic>ไม่ได้ครับ เพราะ<why>"}`
+  - `{"status": "no_change", "reason": "คำสั่งนี้ทำงานถูกต้องแล้วครับ"}`, only
     for a reported result that was already correct (see below).
+- The user reads that sentence, so follow its form exactly: `<topic>` and
+  `<why>` are a few plain Thai words each, such as
+  `แก้ไขเรื่องเปิด Outlook เสร็จแล้วครับ`. Never add what was wrong, what you
+  changed, file or skill names, or how you tested.
 
 ## When the request comes with a result to fix
 
@@ -35,6 +39,7 @@ Check the steps in order:
 |---|---|---|
 | Speech to text | The Thai text is not what the user would have said | A name of an app or website written in Thai, or misspelled: add the heard spelling to `words.txt`. Anything else: `cannot` (speech recognition is not a skill) |
 | Chat | The Thai text is right, but Chat chose the wrong skill or none | Add a short example of the user's request to `examples` of the skill that should have been chosen, or sharpen its `description`; check that no other skill's description or examples also match |
+| Only talking | The user only talked (a feeling, a remark, a question for conversation), but Chat chose a skill | Change nothing and return `cannot`: tests showed that rewording a skill does not stop this and makes real requests fail |
 | No such skill | No existing skill can do what the user asked | Create a new skill |
 | Worker | The right skill was chosen, but the Worker called the wrong tool, passed a wrong value, or called nothing | Change `skill.md`: add a value mapping or a concrete example |
 | Tool / action | The right tool got the right values, but the result or the spoken answer is wrong | Change the Python code |
@@ -44,8 +49,6 @@ Check the steps in order:
   no others.
 - If the cause is outside skills (for example the internet was down),
   change nothing and return `cannot` with the reason.
-- Your `summary` says, in one Thai sentence, what was wrong and what you
-  changed.
 
 ### When nothing went wrong
 
@@ -56,13 +59,13 @@ skill that works makes it worse, so first decide whether anything is wrong.
 The result was correct when all of these hold:
 
 - Chat chose the skill that matches the user's words (or none, for
-  conversation).
+  conversation). When the user asked for something no skill does and you may
+  not build it, that is `cannot`, not `no_change`.
 - The Worker called the right tool with values that match the user's words.
 - The tool succeeded, and the spoken answer says what the tool returned, in
   correct Thai.
 
-Then change nothing at all and return `no_change`, with a reason such as
-`คำสั่งนี้ทำงานถูกต้องแล้ว: เปิด YouTube ตามที่สั่ง`. Do not "improve" wording,
+Then change nothing at all and return `no_change`. Do not "improve" wording,
 descriptions, or code when nothing in the record is wrong. When you are not
 sure that something is wrong, return `no_change` too.
 
@@ -82,6 +85,11 @@ Before you change anything, check the request against what this computer has
 - Never build a skill that you think cannot work, or that the small local AI
   cannot handle reliably (see "How the system works"). Return `cannot`
   instead.
+- Chat sometimes picks a skill by mistake, so never build one that would do
+  harm then: shut down, restart or log out, delete or overwrite files, send or
+  post anything, pay or buy, change accounts or passwords. Return `cannot`,
+  however the request is worded. Adding something new, such as saving a note,
+  is fine.
 - If you find out midway that it cannot be done, stop and return `cannot`.
   Your drafts are discarded and the old skills keep working.
 
@@ -281,6 +289,9 @@ Test, but only in ways the user cannot notice:
 - Not allowed: running `action.py`; connecting to the user's browser;
   opening any visible window; playing sound; changing anything on the
   computer, in an account, or on a website.
+- Run Python exactly as "This computer" shows, one plain command at a time (no
+  `cd`, `&&` or pipes), or it is refused. Read files with the Read and Grep tools.
+  One refused command does not mean that testing is impossible.
 - Put test scripts in a `_test` folder inside your working directory and
   delete it before you finish.
 

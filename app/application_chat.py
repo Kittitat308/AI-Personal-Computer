@@ -13,6 +13,7 @@ class ChatMixin:
             try:
                 await self.controller.set_active_user(user_id)
                 self.skill_choices = await asyncio.to_thread(self.database.get_skill_choices, user_id)
+                await self.controller.prepare_skills()
             except Exception as error:
                 errors.append(f"เตรียมข้อมูลผู้ใช้ไม่สำเร็จ: {error}")
 
@@ -204,6 +205,10 @@ class ChatMixin:
             return self.skill_choices[skill_id]
         return (DEFAULT_SKILL_DIR / skill_id).is_dir()
 
+    def _skill_listed(self, skill_id: str) -> bool:
+        """The system's own skills, and others this user has switched on or off."""
+        return skill_id in self.skill_choices or (DEFAULT_SKILL_DIR / skill_id).is_dir()
+
     def open_skills(self) -> None:
         if not self.state.logged_in:
             return
@@ -264,14 +269,15 @@ class ChatMixin:
             self._show_error(f"คืนค่า Skill ไม่สำเร็จ: {error}")
             return
         await self._refresh_skills_dialog(f"คืนค่า {skill_id} เป็น{name}แล้ว")
+        await self.controller.prepare_skills()
 
     def _on_skill_toggled(self, skill_id: str, enabled: bool) -> None:
         user_id = self.state.current_user_id
         if user_id is None:
             return
         self.skill_choices[skill_id] = enabled
-        # Chat picks up the change with the next request.
         self.database.set_skill_enabled(user_id, skill_id, enabled)
+        asyncio.create_task(self.controller.prepare_skills())
 
     def report_last_turn(self) -> None:
         turn, self.last_turn = self.last_turn, None
@@ -308,6 +314,9 @@ class ChatMixin:
             await asyncio.to_thread(self.database.set_skill_enabled, user_id, skill_id, True)
             if self.state.current_user_id == user_id:
                 self.skill_choices[skill_id] = True
+        if result.get("installed"):
+            # Told only when the next request can use the change without waiting.
+            await self.controller.prepare_skills(result["installed"])
         # Kept with the report, so what Claude did can be looked at later.
         reports = self.project_root / "data" / "users" / str(user_id) / "reports"
         reports.mkdir(parents=True, exist_ok=True)

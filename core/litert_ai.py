@@ -9,12 +9,19 @@ With history on, Chat keeps a running session of the recent turns, including
 the data that read-only skills returned, and saves each finished turn in the
 background while the answer is spoken. A Worker keeps its session while its
 skill is used again; a KEEP_SESSION_SKILLS session is parked rather than closed.
+
+The system is ready once Chat's prompt is read: conversation and action skills
+work from then on. The Workers' prompts are read afterwards in short pieces,
+only while no request runs; a request for a Worker not ready yet reads the rest.
+When a skill changes, Chat's new prompt is read the same way while the old one still
+answers, and takes its place once it is read.
 """
 import asyncio
 import json
 import re
 import threading
 import time
+from contextlib import asynccontextmanager
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Awaitable, Callable
 
@@ -41,6 +48,11 @@ CHAT_PREFIX = '{"skill_id":'
 # One read over 1024 tokens keeps about 0.55 GB more memory for good, so long
 # text is read in parts under this many tokens.
 READ_LIMIT = 900
+# The same limit for reading in the background: a request waits for the piece being read.
+BACKGROUND_READ_LIMIT = 128
+# Quiet seconds after a request before background reading goes on (its answer's speech
+# is being made then).
+QUIET_SECONDS = 3
 # Characters of a tool result and of a spoken reply kept in history.
 RESULT_CHARS = 1500
 REPLY_CHARS = 200
@@ -198,9 +210,24 @@ class LiteRTAI:
         self.worker_prompt = (PROMPT_DIR / "worker.md").read_text(encoding="utf-8").strip()
         self.skills: dict[str, str] = {}
         self.chat_base = None
+        self.chat_built = None  # the skills and examples chat_base was made from
+        self.chat_draft: dict[str, Any] | None = None  # its replacement, while it is being read
         self.choice_tokens: dict[str, list[str]] = {}
         # skill -> (session, tools, prompt tokens, the skill's code version when it was made)
         self.bases: dict[str, tuple[Any, list, int, Any]] = {}
+        # The start every Worker's prompt shares, read once: each Worker continues a copy.
+        self.worker_start = (f"<|turn>system\n{self.worker_prompt}\n\n"
+                             "Selected skill instructions:\n\n")
+        self.shared: dict[str, Any] | None = None  # its session, and the text still to read
+        self.unfinished: dict[str, dict[str, Any]] = {}  # skill -> a base not fully read yet
+        # Held while a Worker's prompt is read; background reading stops between pieces
+        # while ``requests`` counts any.
+        self.base_lock = asyncio.Lock()
+        self.requests = 0
+        self.last_request = 0.0
+        self.closing = False
+        self.preparing: asyncio.Task | None = None
+        self.broken: dict[str, Any] = {}  # skill -> the version whose prompt could not be made
         # History mode.
         self.history: list[dict[str, Any]] = []
         self.chat_conv = None
@@ -259,52 +286,62 @@ class LiteRTAI:
         self.engine = L.Engine(str(path), L.Backend.CPU(thread_count=AI_THREADS),
                                max_num_tokens=MAX_TOKENS, cache_dir=str(path.parent))
 
-    def _build_chat(self) -> None:
-        with self.chat_lock:
-            self._build_chat_locked()
-
-    def _build_chat_locked(self) -> None:
-        catalog = "\n".join(f"- `{k}`: {v}" for k, v in self.skills.items()) or "- No skills are currently available."
-        examples = "\n\n".join(f'User: {text}\n{{"skill_id": "{skill}", "respond": ""}}'
-                               for skill, texts in self.examples.items() for text in texts)
+    def _open_chat(self) -> dict[str, Any]:
+        """Chat's prompt for the skills now on, still to be read."""
+        skills, examples = dict(self.skills), dict(self.examples)
+        catalog = "\n".join(f"- `{k}`: {v}" for k, v in skills.items()) or "- No skills are currently available."
+        lines = "\n\n".join(f'User: {text}\n{{"skill_id": "{skill}", "respond": ""}}'
+                            for skill, texts in examples.items() for text in texts)
         system = (self.chat_base_prompt
                   + "\n\n## Runtime output contract\n\nReturn exactly one JSON object with `skill_id` and `respond`. "
                     "For conversation, return an empty `skill_id`. For an action, return the one skill ID that does it."
                   + "\n\n## Available skills\n\n" + catalog
-                  + ("\n\n## Skill examples\n\n" + examples if examples else "")
+                  + ("\n\n## Skill examples\n\n" + lines if lines else "")
                   + "\n\n" + self.chat_rules)
-        if self.chat_base is not None:
-            self.chat_base.close()
-        self.chat_base = self._session(120)
-        self._read_in_parts(self.chat_base, f"<|turn>system\n{system}<turn|>\n")
-        self.chat_prompt_tokens = len(self.engine.tokenize(f"<|turn>system\n{system}<turn|>\n"))
-        choices = [*sorted(self.skills), ""]
-        self.choice_tokens = {c: [self.engine.detokenize([i]) for i in self.engine.tokenize(f' "{c}", "respond": "')]
-                              for c in choices}
-        # A new prompt makes the running conversation session stale; it is rebuilt from history.
-        if self.chat_conv is not None:
-            self.chat_conv.close()
-            self.chat_conv = None
+        text = f"<|turn>system\n{system}<turn|>\n"
+        return {"key": (skills, examples), "session": self._session(120), "rest": text,
+                "tokens": len(self.engine.tokenize(text))}
+
+    def _read_chat(self, limit: int | None) -> None:
+        """One step in making Chat's prompt for the skills now on (all of it when limit is
+        None). Once read, it replaces the one in use and the conversation is read into it."""
+        with self.chat_lock:
+            draft = self.chat_draft
+            if draft is not None and draft["key"] != (self.skills, self.examples):
+                draft["session"].close()  # the skills changed again meanwhile
+                draft = None
+            if draft is None:
+                draft = self.chat_draft = self._open_chat()
+            if draft["rest"]:
+                self._read_some(draft, limit)
+                if draft["rest"]:
+                    return
+            if self.chat_base is not None:
+                self.chat_base.close()
+            self.chat_base, self.chat_prompt_tokens = draft["session"], draft["tokens"]
+            self.chat_built, self.chat_draft = draft["key"], None
+            self.choice_tokens = {c: [self.engine.detokenize([i]) for i in self.engine.tokenize(f' "{c}", "respond": "')]
+                                  for c in [*sorted(draft["key"][0]), ""]}
+            if self.chat_conv is not None:
+                self.chat_conv.close()
+                self.chat_conv = None
+            if CHAT_HISTORY and self.history:
+                self._rebuild_chat_locked()  # keep the conversation across the change
+
+    def _chat_current(self) -> bool:
+        return self.chat_built == (self.skills, self.examples)
 
     async def start(self, skills: dict[str, str], examples: dict[str, tuple[str, ...]]) -> None:
         self.skills, self.examples = skills, examples
         await asyncio.to_thread(self._load)
-        await asyncio.to_thread(self._build_chat)
-        for skill_id in skills:
-            if not self._has_worker(skill_id):
-                continue
-            try:
-                await self._worker_base(skill_id)
-            except Exception as error:
-                # One broken skill must not stop the system: the others work, and this one is
-                # tried again on its next request (so a repaired skill works without a restart).
-                print(f"Skill {skill_id} ยังใช้งานไม่ได้: {error}", flush=True)
+        await asyncio.to_thread(self._read_chat, None)
         await asyncio.to_thread(self._warm_up)
+        self.preparing = asyncio.create_task(self._prepare())
 
     def _warm_up(self) -> None:
         """The first read, score and generation are each slower (1.5-2.6 s measured), so one of
-        each runs at start on copies of the cached sessions, which are then thrown away: nothing
-        reaches the history or the sessions requests use."""
+        each runs at start on copies of the cached session, which are then thrown away: nothing
+        reaches the history or the session requests use. Workers gain from it too."""
         probe = self.chat_base.clone()
         probe.run_prefill([USER_PART.format(text="สวัสดีครับ") + CHAT_PREFIX])
         scorer = probe.clone()
@@ -314,28 +351,83 @@ class LiteRTAI:
         probe.run_prefill([' "", "respond": "'])
         probe.run_decode()
         probe.close()
-        for base, *_ in self.bases.values():
-            probe = base.clone()
-            probe.run_prefill([USER_PART.format(text="สวัสดีครับ") + "<|tool_call>call:"])
-            scorer = probe.clone()
-            scorer.run_text_scoring([" ", "a"])
-            scorer.close()
-            probe.close()
+
+    @asynccontextmanager
+    async def _request(self):
+        """Around everything a request does with the model: background reading stops, and the
+        piece being read is finished first, so the two never use the model together."""
+        self.requests += 1
+        try:
+            async with self.base_lock:
+                pass
+            yield
+        finally:
+            self.requests -= 1
+            self.last_request = time.monotonic()
+
+    def _idle(self) -> bool:
+        return (not self.requests and time.monotonic() - self.last_request >= QUIET_SECONDS
+                and (self.pending_save is None or self.pending_save.done()))
+
+    def _unread_workers(self) -> list[str]:
+        """Skills whose Worker prompt is still to be read, the shortest first."""
+        todo = [skill_id for skill_id in self.skills
+                if skill_id not in self.bases and self._has_worker(skill_id)
+                and self.broken.get(skill_id) != self._base_key(skill_id)]
+        return sorted(todo, key=lambda skill_id: len(self.registry.definitions[skill_id].instructions))
+
+    async def _prepare(self) -> None:
+        """Reads in the background whatever is not read yet: Chat's new prompt after a skill
+        changed, then the Workers' prompts."""
+        # Together, as each server takes seconds to start; a failure is met again below.
+        await asyncio.gather(*(self.registry.start_runtimes(self.registry.resolve([skill_id]))
+                               for skill_id in self._unread_workers()), return_exceptions=True)
+        failures: dict[str, int] = {}
+        while not self.closing and (not self._chat_current() or self._unread_workers()):
+            if not self._idle():
+                await asyncio.sleep(0.2)
+                continue
+            async with self.base_lock:
+                if self.requests:
+                    continue
+                if not self._chat_current():
+                    await asyncio.to_thread(self._read_chat, BACKGROUND_READ_LIMIT)
+                    continue
+                todo = self._unread_workers()
+                if not todo:
+                    continue
+                skill_id = todo[0]
+                try:
+                    await self._read_base(skill_id, BACKGROUND_READ_LIMIT)
+                except Exception as error:
+                    # Tried once more (signing in restarts the servers). One broken skill must
+                    # not stop the others, and it is tried again on its next request.
+                    failures[skill_id] = failures.get(skill_id, 0) + 1
+                    if failures[skill_id] == 2:
+                        if skill_id in self.registry.definitions:
+                            self.broken[skill_id] = self._base_key(skill_id)
+                        print(f"Skill {skill_id} ยังใช้งานไม่ได้: {error}", flush=True)
 
     async def update_skills(self, skills: dict[str, str], examples: dict[str, tuple[str, ...]]) -> None:
-        """A skill was added, changed or removed. Chat's prompt lists every skill, so it is read
-        again; a Worker's cached prompt is dropped only for a skill that is gone or whose code
-        changed (its tools may differ). A new skill's cache is made on its first use."""
-        if (skills, examples) != (self.skills, self.examples):
-            # Only what Chat's prompt shows (the skills, their descriptions and examples) makes
-            # it read the prompt again; a code change in a skill does not.
-            self.skills, self.examples = skills, examples
-            await asyncio.to_thread(self._build_chat)
-            if CHAT_HISTORY and self.history:
-                await asyncio.to_thread(self._rebuild_chat)  # keep the conversation across the change
-        for skill_id in list(self.bases):
-            if self._base_key(skill_id) != self.bases[skill_id][3]:
-                self._drop_worker(skill_id)
+        """A skill was added, changed, removed, or switched on or off. Chat's prompt lists every
+        skill, so a new one is read in the background; a Worker's cached prompt is dropped only
+        for a skill that is gone or whose code or instructions changed."""
+        self.skills, self.examples = skills, examples
+        if self.preparing is None:
+            return  # still starting; start() goes on to read what differs
+        async with self.base_lock:
+            for skill_id in list(self.bases):
+                if self._base_key(skill_id) != self.bases[skill_id][3]:
+                    self._drop_worker(skill_id)
+        if self.preparing.done() and not self.closing and (not self._chat_current() or self._unread_workers()):
+            self.preparing = asyncio.create_task(self._prepare())
+
+    async def wait_until_read(self, skill_ids: list[str]) -> None:
+        """Returns once Chat knows the skills now on and the Workers of these skills are ready
+        (or could not be made)."""
+        while not self.preparing.done() and (
+                not self._chat_current() or set(skill_ids) & set(self._unread_workers())):
+            await asyncio.sleep(0.2)
 
     def _has_worker(self, skill_id: str) -> bool:
         """An action skill runs its action.py with no worker, so it has no cached prompt."""
@@ -345,18 +437,19 @@ class LiteRTAI:
     async def reset_history(self) -> None:
         """Forgets the conversation (another user signed in): Chat's session, every Worker
         session and the history. The cached prompts stay."""
-        await self.wait_for_save()
-        self.history.clear()
-        if self.chat_conv is not None:
-            self.chat_conv.close()
-            self.chat_conv = None
-        self.chat_conv_turns = self.chat_conv_tokens = 0
-        if self.active["session"] is not None:
-            self.active["session"].close()
-        self.active.update(skill=None, session=None, turns=0)
-        for entry in self.kept.values():
-            entry["session"].close()
-        self.kept.clear()
+        async with self._request():
+            await self.wait_for_save()
+            self.history.clear()
+            if self.chat_conv is not None:
+                self.chat_conv.close()
+                self.chat_conv = None
+            self.chat_conv_turns = self.chat_conv_tokens = 0
+            if self.active["session"] is not None:
+                self.active["session"].close()
+            self.active.update(skill=None, session=None, turns=0)
+            for entry in self.kept.values():
+                entry["session"].close()
+            self.kept.clear()
 
     def _base_key(self, skill_id: str):
         """What a Worker's cached prompt was made from: the skill's code and its skill.md (read
@@ -380,16 +473,46 @@ class LiteRTAI:
             entry["session"].close()
 
     async def _worker_base(self, skill_id: str):
+        """A skill's cached prompt, read now if the background has not finished it."""
+        async with self.base_lock:
+            while not await self._read_base(skill_id, None):
+                pass
+            return self.bases[skill_id]
+
+    async def _read_base(self, skill_id: str, limit: int | None) -> bool:
+        """One step in making a skill's cached prompt (all that is left when limit is None);
+        True once it is ready. Called with base_lock held."""
+        key = self._base_key(skill_id)
         if skill_id in self.bases:
-            if self.bases[skill_id][3] == self._base_key(skill_id):
-                return self.bases[skill_id]
+            if self.bases[skill_id][3] == key:
+                return True
             self._drop_worker(skill_id)  # skill.md or the code changed: make it again
+        if self.shared is None:
+            self.shared = {"session": self._session(WORKER_ANSWER_TOKENS), "rest": self.worker_start}
+        if self.shared["rest"]:
+            await asyncio.to_thread(self._read_some, self.shared, limit)
+            return False
+        base = self.unfinished.get(skill_id)
+        if base is not None and base["key"] != key:
+            self.unfinished.pop(skill_id)["session"].close()
+            base = None
+        if base is None:
+            self.unfinished[skill_id] = await self._open_base(skill_id, key)
+            return False
+        await asyncio.to_thread(self._read_some, base, limit)
+        if base["rest"]:
+            return False
+        del self.unfinished[skill_id]
+        self.bases[skill_id] = (base["session"], base["tools"], base["tokens"], key)
+        return True
+
+    async def _open_base(self, skill_id: str, key) -> dict[str, Any]:
+        """A skill's prompt with its tools, to be read into a copy of the shared start."""
         definitions = self.registry.resolve([skill_id])
         await self.registry.start_runtimes(definitions)
         tools = await self.registry.list_tools(definitions)
         if not tools:
             raise RuntimeError("The selected skill has no tools")
-        key = self._base_key(skill_id)
         system = (f"{self.worker_prompt}\n\nSelected skill instructions:\n\n"
                   f"## Skill: {skill_id}\n\n{key[2]}")
 
@@ -400,13 +523,28 @@ class LiteRTAI:
                 thinking_config=L.ThinkingConfig(enable_thinking=False), automatic_tool_calling=False)
             system_turn = renderer.render_message_to_string("X").split("<|turn>user", 1)[0]
             renderer.close()
-            session = self._session(WORKER_ANSWER_TOKENS)
-            self._read_in_parts(session, system_turn)
-            return session, len(self.engine.tokenize(system_turn))
+            if system_turn.startswith(self.worker_start):
+                session, rest = self.shared["session"].clone(), system_turn[len(self.worker_start):]
+            else:
+                session, rest = self._session(WORKER_ANSWER_TOKENS), system_turn
+            return {"session": session, "rest": rest, "tools": tools, "key": key,
+                    "tokens": len(self.engine.tokenize(system_turn))}
 
-        session, prompt_tokens = await asyncio.to_thread(build)
-        self.bases[skill_id] = (session, tools, prompt_tokens, key)
-        return self.bases[skill_id]
+        return await asyncio.to_thread(build)
+
+    def _read_some(self, base: dict[str, Any], limit: int | None) -> None:
+        """Reads whole lines of base["rest"] up to ``limit`` tokens (at least one line), or all."""
+        if limit is None:
+            self._read_in_parts(base["session"], base["rest"])
+            base["rest"] = ""
+            return
+        piece = ""
+        for line in re.split(r"(?<=\n)(?=[^\n])", base["rest"]):
+            if piece and len(self.engine.tokenize(piece + line)) > limit:
+                break
+            piece += line
+        base["session"].run_prefill([piece])
+        base["rest"] = base["rest"][len(piece):]
 
     # ---- Chat ----
 
@@ -512,8 +650,15 @@ class LiteRTAI:
                 await asyncio.to_thread(self._rebuild_chat)
 
     async def choose(self, message: str) -> tuple[str, str]:
-        await self.wait_for_save()
-        return await asyncio.to_thread(self._choose_skill, message)
+        async with self._request():
+            await self.wait_for_save()
+            skill, respond = await asyncio.to_thread(self._choose_skill, message)
+            if skill and skill not in self.skills:
+                # Removed or switched off, but the prompt in use still lists it: read the new
+                # one now rather than let the next best skill run instead.
+                await asyncio.to_thread(self._read_chat, None)
+                skill, respond = await asyncio.to_thread(self._choose_skill, message)
+            return skill, respond
 
     def remember(self, user: str, skill: str, steps: list[dict], reply: str) -> None:
         """Records a finished turn; Chat's session reads it in the background while the answer is spoken."""
@@ -629,6 +774,10 @@ class LiteRTAI:
 
     async def execute(self, task: dict, call_tool: ToolCallback) -> tuple[dict, list]:
         """Runs one task; returns the result and the steps (tool calls and their results)."""
+        async with self._request():
+            return await self._execute(task, call_tool)
+
+    async def _execute(self, task: dict, call_tool: ToolCallback) -> tuple[dict, list]:
         skill = task["skill_id"]
         base, tools, prompt_tokens, _ = await self._worker_base(skill)
         steps: list[dict] = []
@@ -680,6 +829,9 @@ class LiteRTAI:
         return out, steps
 
     async def close(self) -> None:
+        self.closing = True
+        if self.preparing is not None:
+            await self.preparing  # stops after the piece it is reading
         await self.wait_for_save()
         self.background.shutdown(wait=True)
         for entry in self.kept.values():
@@ -688,6 +840,9 @@ class LiteRTAI:
             self.active["session"].close()
         for session, *_ in self.bases.values():
             session.close()
+        for base in [*self.unfinished.values(), *([self.shared] if self.shared else []),
+                     *([self.chat_draft] if self.chat_draft else [])]:
+            base["session"].close()
         if self.chat_conv is not None:
             self.chat_conv.close()
         if self.chat_base is not None:

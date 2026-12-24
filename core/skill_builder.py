@@ -44,7 +44,7 @@ BUILDER_PROMPT_FILE = PROMPT_DIR / "skill_builder.md"
 IGNORED = shutil.ignore_patterns("__pycache__", "_test")
 # System programs a skill may call, offered when installed.
 SYSTEM_PROGRAMS = [
-    "wlr-randr", "xset", "vcgencmd", "amixer", "pactl", "wpctl", "nmcli",
+    "wlr-randr", "wlopm", "ddcutil", "grim", "libreoffice", "xset", "vcgencmd", "amixer", "pactl", "wpctl", "nmcli",
     "ffmpeg", "mpv", "ffplay", "espeak-ng", "libcamera-still", "rpicam-still",
 ]
 RESULT_SCHEMA = {
@@ -74,7 +74,7 @@ def _computer_section() -> str:
     return (
         "## This computer (never install anything)\n\n"
         f"- System: {platform.system()} {platform.machine()}\n"
-        f"- Python {platform.python_version()}. Run Python only as: `{sys.executable}`\n"
+        f"- Python {platform.python_version()}. Run Python only as: `\"{Path(sys.executable).as_posix()}\"`\n"
         f"- Python packages: {', '.join(packages)}\n"
         f"- System programs installed: {', '.join(found) or 'none of the usual ones'}\n"
         f"- Not installed: {', '.join(missing)}\n"
@@ -98,15 +98,17 @@ def _system_prompt() -> str:
 
 
 def _claude_arguments(workspace: Path) -> list[str]:
-    python = sys.executable
+    # Claude's commands run in bash, where a Windows path needs forward slashes or
+    # quotes, so both spellings are allowed (and refused) alike.
+    pythons = sorted({sys.executable, Path(sys.executable).as_posix()})
     allowed = [
         "Read(./**)", "Edit(./**)", "Write(./**)", "Glob", "Grep",
-        f"Bash({python} *)", "Bash(pip list)", "Bash(pip show *)",
+        *(f"Bash({python} *)" for python in pythons), "Bash(pip list)", "Bash(pip show *)",
         "WebSearch", "WebFetch",
     ]
     denied = [
-        f"Bash({python} -m pip *)", "Bash(pip install *)", "Bash(sudo *)",
-        "Bash(rm -rf *)", f"Bash({python} *{SKILL_ACTION_FILE}*)",
+        *(f"Bash({python} -m pip *)" for python in pythons), "Bash(pip install *)", "Bash(sudo *)",
+        "Bash(rm -rf *)", *(f"Bash({python} *{SKILL_ACTION_FILE}*)" for python in pythons),
         f"Read({SKILL_DIR.parent}/**)",
     ]
     settings: dict[str, Any] = {}
@@ -174,9 +176,10 @@ def _answer(run: dict) -> dict:
     return answer
 
 
-def _changed_skills(drafts: Path) -> tuple[list[str], list[str]]:
-    """Skills that differ from the live ones, and live skills missing from drafts."""
-    live = {path.name for path in SKILL_DIR.iterdir() if path.is_dir()}
+def _changed_skills(drafts: Path, originals: Path) -> tuple[list[str], list[str]]:
+    """Skills Claude changed or added, and skills it deleted. Compared with the copies
+    made at the start, not the live skills: the user may restore one meanwhile."""
+    before = {path.name for path in originals.iterdir() if path.is_dir()}
     draft = {path.name for path in drafts.iterdir() if path.is_dir()}
 
     def differs(a: Path, b: Path) -> bool:
@@ -188,8 +191,8 @@ def _changed_skills(drafts: Path) -> tuple[list[str], list[str]]:
             differs(a / name, b / name) for name in compare.common_dirs
         )
 
-    changed = sorted(name for name in draft if name not in live or differs(SKILL_DIR / name, drafts / name))
-    return changed, sorted(live - draft)
+    changed = sorted(name for name in draft if name not in before or differs(originals / name, drafts / name))
+    return changed, sorted(before - draft)
 
 
 def _missing_imports(directory: Path) -> list[str]:
@@ -250,12 +253,15 @@ def _check_words(path: Path) -> list[str]:
     return problems
 
 
-async def _check(registry: SkillRegistry, workspace: Path):
+async def _check(registry: SkillRegistry, workspace: Path, originals: Path):
     """Problems found in the drafts, and the skills to install."""
     drafts = workspace / "skills"
-    changed, removed = _changed_skills(drafts)
+    changed, removed = _changed_skills(drafts, originals)
     problems = [f"skill {name} was deleted; never delete a skill" for name in removed]
     problems += _check_words(workspace / WORDS_FILE)
+    if not changed and not problems and filecmp.cmp(workspace / WORDS_FILE, WORDS_PATH, shallow=False):
+        problems.append("you replied done, but no file was changed; make the change, "
+                        "or reply cannot or no_change with the reason")
     found = scan_skills(drafts)
     for name in changed:
         definition = found.get(name)
@@ -294,8 +300,11 @@ async def build_skills(
     half way through.
     """
     workspace = Path(tempfile.mkdtemp(prefix="ai_pc_skill_builder_"))
+    # Outside the folder Claude may edit.
+    originals = workspace.parent / f"{workspace.name}_originals"
     try:
-        shutil.copytree(SKILL_DIR, workspace / "skills", ignore=IGNORED)
+        shutil.copytree(SKILL_DIR, originals, ignore=IGNORED)
+        shutil.copytree(originals, workspace / "skills")
         shutil.copyfile(WORDS_PATH, workspace / WORDS_FILE)
 
         prompt, session_id = request, None
@@ -308,7 +317,7 @@ async def build_skills(
                 return {"status": answer["status"],
                         "message": answer.get("reason") or answer.get("summary") or "",
                         "installed": []}
-            problems, changed = await _check(registry, workspace)
+            problems, changed = await _check(registry, workspace, originals)
             if not problems:
                 break
             if progress:
@@ -335,4 +344,5 @@ async def build_skills(
                 "created": created, "words_changed": words_changed}
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
+        shutil.rmtree(originals, ignore_errors=True)
         (workspace.parent / f"{workspace.name}_prompt.md").unlink(missing_ok=True)
