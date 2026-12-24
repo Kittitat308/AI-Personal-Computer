@@ -40,32 +40,44 @@ class AccountMixin:
             QTimer.singleShot(0, self.open_password_recovery)
 
     def open_password_recovery(self) -> None:
-        if self.otp_dialog is not None or self.account_dialog_open:
+        """From the login page: the user name and the recovery code."""
+        if self.account_dialog_open:
             return
+        self._open_code_recovery()
+
+    def _open_code_recovery(self, username: str | None = None, face_user_id: int | None = None) -> None:
+        """Ask for the recovery code; ``username`` is known when someone is signed in.
+        With ``face_user_id`` that user may scan their face instead."""
         camera_was_enabled = self._suspend_camera_for_account_dialog()
         self.account_dialog_open = True
+        fields = [] if username else [("ชื่อผู้ใช้", False)]
         dialog = FormDialog(
             "ลืมรหัสผ่าน",
-            [("Gmail สำหรับกู้คืน", False, True, "Gmail สำหรับกู้คืน")],
+            [*fields, ("รหัสกู้คืน", False)],
             self.window,
             submit_text="ถัดไป",
+            secondary_text="ใช้ใบหน้าแทน" if face_user_id is not None else None,
         )
-        selected_user = None
-        selected_gmail = ""
+        dialog.inputs[-1].setPlaceholderText("XXXX-XXXX-XXXX")
+        found = None
+        use_face = False
+
+        def switch_to_face() -> None:
+            nonlocal use_face
+            use_face = True
+            dialog.reject()
+
+        dialog.secondary_requested.connect(switch_to_face)
 
         def submit(values: list[str]) -> None:
-            nonlocal selected_user, selected_gmail
-            gmail = values[0].strip()
-            error = self.database.validate_recovery_gmail(gmail)
-            if error:
-                dialog.show_errors({0: error})
+            nonlocal found
+            found = self.database.user_by_recovery_code(username or values[0], values[-1])
+            if found is None:
+                dialog.show_error(
+                    "รหัสกู้คืนไม่ถูกต้อง" if username else "ชื่อผู้ใช้หรือรหัสกู้คืนไม่ถูกต้อง",
+                    len(values) - 1,
+                )
                 return
-            user = self.database.get_user_by_verified_recovery_gmail(gmail)
-            if user is None:
-                dialog.show_errors({0: "ไม่มีเมลนี้ในระบบ"})
-                return
-            selected_user = user
-            selected_gmail = gmail
             dialog.accept()
 
         dialog.submitted.connect(submit)
@@ -74,12 +86,49 @@ class AccountMixin:
         finally:
             self.account_dialog_open = False
             self._restore_camera_after_account_dialog(camera_was_enabled)
-        if selected_user is not None:
-            QTimer.singleShot(
-                0,
-                lambda user=selected_user, gmail=selected_gmail:
-                self._open_otp_password_recovery(user, gmail),
-            )
+        if use_face:
+            QTimer.singleShot(0, lambda: self._open_chat_face_recovery(face_user_id))
+        elif found is not None:
+            QTimer.singleShot(0, lambda: self._open_reset_password_form(found, code_used=True))
+
+    def new_recovery_code(self) -> None:
+        """From the user menu. The password or a face scan shows that it is really the
+        owner, not someone at a computer left signed in."""
+        user_id = self.state.current_user_id
+        dialog = FormDialog(
+            "สร้างรหัสกู้คืนใหม่",
+            [("รหัสผ่านปัจจุบัน", True)],
+            self.window,
+            submit_text="สร้างรหัส",
+            secondary_text="ใช้ใบหน้าแทน" if self._can_scan_face(user_id) else None,
+        )
+        use_face = False
+
+        def switch_to_face() -> None:
+            nonlocal use_face
+            use_face = True
+            dialog.reject()
+
+        dialog.secondary_requested.connect(switch_to_face)
+
+        def submit(values: list[str]) -> None:
+            if self.database.authenticate(self.state.current_username, values[0]) is None:
+                dialog.show_error("รหัสผ่านปัจจุบันไม่ถูกต้อง")
+                return
+            dialog.accept()
+            self._show_new_recovery_code(user_id)
+
+        dialog.submitted.connect(submit)
+        dialog.exec()
+        if use_face:
+            QTimer.singleShot(0, lambda: self._open_chat_face_recovery(
+                user_id, lambda user: self._show_new_recovery_code(user.id)))
+
+    def _can_scan_face(self, user_id: int) -> bool:
+        return self.state.camera_enabled and self.database.user_has_face_profiles(user_id)
+
+    def _show_new_recovery_code(self, user_id: int) -> None:
+        RecoveryCodeDialog(self.database.new_recovery_code(user_id), self.window).exec()
 
     def _schedule_recovery_scan(self) -> None:
         if (
@@ -132,9 +181,11 @@ class AccountMixin:
                 return
 
             self.recovery_timer.stop()
-            if self.recovery_dialog is not None:
-                self.recovery_dialog.accept()
-            QTimer.singleShot(0, lambda: self._open_reset_password_form(user))
+            if self.recovery_dialog is None:
+                return  # cancelled while the last picture was being checked
+            confirmed = self.recovery_confirmed
+            self.recovery_dialog.accept()
+            QTimer.singleShot(0, lambda: confirmed(user))
         except Exception as error:
             self._show_error(f"ยืนยันใบหน้าไม่สำเร็จ: {error}")
         finally:
@@ -155,27 +206,28 @@ class AccountMixin:
         if user is None:
             self._show_error("ไม่พบบัญชีผู้ใช้")
             return
-        has_face = self.database.user_has_face_profiles(user_id)
-        recovery_gmail = self.database.get_verified_recovery_gmail(user_id)
 
-        if has_face and self.state.camera_enabled:
+        can_scan = self._can_scan_face(user_id)
+        # The code first: the light or the camera may not be good enough for a scan.
+        if self.database.has_recovery_code(user_id):
+            self._open_code_recovery(user.username, user_id if can_scan else None)
+            return
+        if can_scan:
             self._open_chat_face_recovery(user_id)
             return
-        if recovery_gmail:
-            self._open_otp_password_recovery(user, recovery_gmail)
-            return
-        if has_face:
+        if self.database.user_has_face_profiles(user_id):
             self._show_error("กรุณาเปิดกล้องก่อนกู้คืนรหัสผ่านด้วยใบหน้า")
             return
-        self._show_error(
-            "ไม่มีใบหน้าหรือ Gmail สำหรับการกู้คืนรหัสผ่าน"
-        )
+        self._show_error("บัญชีนี้ยังไม่มีใบหน้าหรือรหัสกู้คืน")
 
-    def _open_chat_face_recovery(self, user_id: int) -> None:
+    def _open_chat_face_recovery(self, user_id: int, confirmed=None) -> None:
+        """Scan the signed-in user's face, then call ``confirmed(user)``: a new
+        password unless told otherwise."""
         if self.recovery_dialog is not None or self.account_dialog_open:
             return
         self.recovery_face_count = 0
         self.recovery_target_user_id = user_id
+        self.recovery_confirmed = confirmed or self._open_reset_password_form
         dialog = FaceScanDialog(
             self.window,
             title_text="ยืนยันใบหน้า",
@@ -188,130 +240,7 @@ class AccountMixin:
         self.recovery_timer.start()
         dialog.open()
 
-    def _open_otp_password_recovery(self, user, recovery_gmail: str) -> None:
-        if self.otp_dialog is not None or self.account_dialog_open:
-            return
-        self.account_dialog_open = True
-        self._open_otp_dialog(
-            recovery_gmail,
-            lambda selected_user=user: self._open_reset_password_form(selected_user),
-            self.window,
-            controls_account_dialog=True,
-        )
-
-    def _open_otp_dialog(
-        self,
-        recipient: str,
-        success_callback,
-        parent=None,
-        controls_account_dialog: bool = False,
-    ) -> None:
-        if self.otp_dialog is not None:
-            return
-        dialog = OtpDialog(self._mask_gmail(recipient), parent or self.window)
-        self.otp_dialog = dialog
-        self.otp_recipient = recipient
-        self.otp_success_callback = success_callback
-        self.otp_controls_account_dialog = controls_account_dialog
-        dialog.code_completed.connect(self._verify_recovery_otp)
-        dialog.resend_requested.connect(self._request_recovery_otp)
-        dialog.finished.connect(self._otp_recovery_closed)
-        dialog.open()
-        self._request_recovery_otp()
-
-    def _request_recovery_otp(self) -> None:
-        if self.otp_dialog is None or not self.otp_recipient:
-            return
-        self.otp_dialog.set_sending()
-        asyncio.create_task(self._send_recovery_otp())
-
-    async def _send_recovery_otp(self) -> None:
-        dialog = self.otp_dialog
-        recipient = self.otp_recipient
-        if dialog is None or not recipient:
-            return
-        code = f"{secrets.randbelow(1_000_000):06d}"
-        try:
-            await asyncio.to_thread(
-                self.recovery_email.send_otp,
-                recipient,
-                code,
-            )
-        except Exception as error:
-            print(f"RECOVERY EMAIL ERROR: {error}")
-            if self.otp_dialog is dialog:
-                dialog.show_send_error("ส่งรหัสไม่สำเร็จ กรุณาลองอีกครั้ง")
-            return
-        if self.otp_dialog is not dialog:
-            return
-        self.otp_code = code
-        self.otp_expires_at = time.monotonic() + 600
-        dialog.start_resend_cooldown(60)
-
-    def _verify_recovery_otp(self, code: str) -> None:
-        dialog = self.otp_dialog
-        if dialog is None or self.otp_success_callback is None:
-            return
-        if time.monotonic() > self.otp_expires_at:
-            dialog.reset_code("รหัสหมดอายุแล้ว กรุณาส่งรหัสอีกครั้ง")
-            return
-        if not self.otp_code or not hmac.compare_digest(code, self.otp_code):
-            dialog.reset_code("รหัสไม่ถูกต้อง")
-            return
-        success_callback = self.otp_success_callback
-        dialog.accept()
-        QTimer.singleShot(0, success_callback)
-
-    def _otp_recovery_closed(self) -> None:
-        controls_account_dialog = self.otp_controls_account_dialog
-        self.otp_dialog = None
-        self.otp_recipient = ""
-        self.otp_success_callback = None
-        self.otp_controls_account_dialog = False
-        self.otp_code = ""
-        self.otp_expires_at = 0.0
-        if controls_account_dialog:
-            self.account_dialog_open = False
-
-    def _verify_form_gmail(
-        self,
-        dialog: FormDialog,
-        field_index: int,
-        user_id: int | None = None,
-    ) -> None:
-        gmail = dialog.inputs[field_index].text().strip()
-        error = self.database.validate_recovery_gmail(gmail)
-        if error:
-            dialog.show_errors({field_index: error})
-            return
-        if not gmail:
-            return
-        if user_id is not None:
-            saved_gmail, saved_verified = (
-                self.database.get_recovery_gmail_status(user_id)
-            )
-            if saved_verified and saved_gmail.casefold() == gmail.casefold():
-                dialog.set_field_verified(field_index, True, gmail)
-                return
-        if self.database.recovery_gmail_in_use(gmail, user_id):
-            dialog.show_errors({field_index: "Gmail นี้ถูกใช้งานไปแล้ว"})
-            return
-        self._open_otp_dialog(
-            gmail,
-            lambda selected_dialog=dialog, index=field_index, value=gmail:
-            selected_dialog.set_field_verified(index, True, value),
-            dialog,
-        )
-
-    @staticmethod
-    def _mask_gmail(address: str) -> str:
-        local, separator, domain = address.partition("@")
-        if not separator:
-            return address
-        visible = local[:2]
-        return f"{visible}{'*' * max(3, len(local) - len(visible))}@{domain}"
-
-    def _open_reset_password_form(self, user) -> None:
+    def _open_reset_password_form(self, user, code_used: bool = False) -> None:
         camera_was_enabled = self._suspend_camera_for_account_dialog()
         self.account_dialog_open = True
         dialog = FormDialog(
@@ -330,9 +259,10 @@ class AccountMixin:
                 dialog.show_error(str(error))
                 return
             dialog.accept()
-            self.window.login.status.setText(
-                "เปลี่ยนรหัสผ่านสำเร็จ กรุณาลงชื่อเข้าใช้"
-            )
+            if code_used:  # a code works only once
+                self._show_new_recovery_code(user.id)
+            if not self.state.logged_in:
+                self.window.login.status.setText("เปลี่ยนรหัสผ่านสำเร็จ กรุณาลงชื่อเข้าใช้")
 
         dialog.submitted.connect(submit)
         try:
@@ -403,27 +333,16 @@ class AccountMixin:
                 ("ชื่อเล่น", False, True, "ชื่อเล่น"),
                 ("รหัสผ่าน", True, True, "รหัสผ่าน"),
                 ("ยืนยันรหัสผ่าน", True, True, "ยืนยันรหัสผ่าน"),
-                ("Gmail สำหรับกู้คืน (ถ้ามี)", False, False, "Gmail สำหรับกู้คืน"),
             ],
             self.window,
-            field_actions={4: "ยืนยัน"},
-        )
-        dialog.field_action_requested.connect(
-            lambda index: self._verify_form_gmail(dialog, index, None)
         )
 
         def submit(values: list[str]) -> None:
-            validation = self.database.validate_new_user(
-                values[0],
-                values[1],
-                values[2],
-                values[4],
-            )
+            validation = self.database.validate_new_user(*values[:3])
             field_indexes = {
                 "username": 0,
                 "nickname": 1,
                 "password": 2,
-                "recovery_gmail": 4,
             }
             field_errors = {
                 field_indexes[name]: message
@@ -440,13 +359,12 @@ class AccountMixin:
                     values[1],
                     values[2],
                     embeddings,
-                    recovery_gmail=values[4],
-                    recovery_gmail_verified=dialog.is_field_verified(4),
                 )
             except ValueError as error:
                 dialog.show_error(str(error))
                 return
             dialog.accept()
+            self._show_new_recovery_code(user.id)
             self._login(user.id, user.username, user.nickname)
 
         dialog.submitted.connect(submit)

@@ -1,7 +1,5 @@
 import asyncio
-import hmac
 import json
-import secrets
 import shutil
 import time
 from pathlib import Path
@@ -24,11 +22,10 @@ from app.ui import (
     LoadingDialog,
     MainWindow,
     NoticeDialog,
-    OtpDialog,
+    RecoveryCodeDialog,
     SkillsDialog,
     numpy_to_pixmap,
 )
-from app.recovery_email import RecoveryEmailSender
 from app.voice import ManualRecorder, VoiceListener
 from speech.hotkey import PushToTalkHotkey
 from speech.tts import AudioQueue
@@ -36,9 +33,7 @@ from speech.tts import AudioQueue
 
 __all__ = [
     "asyncio",
-    "hmac",
     "json",
-    "secrets",
     "shutil",
     "time",
     "Path",
@@ -61,10 +56,9 @@ __all__ = [
     "LoadingDialog",
     "MainWindow",
     "NoticeDialog",
-    "OtpDialog",
+    "RecoveryCodeDialog",
     "SkillsDialog",
     "numpy_to_pixmap",
-    "RecoveryEmailSender",
     "ManualRecorder",
     "VoiceListener",
     "PushToTalkHotkey",

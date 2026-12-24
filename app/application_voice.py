@@ -150,37 +150,18 @@ class VoiceDeviceMixin:
             [
                 ("ชื่อผู้ใช้ (อังกฤษตัวเล็กและตัวเลข)", False, True, "ชื่อผู้ใช้"),
                 ("ชื่อเล่น", False, True, "ชื่อเล่น"),
-                ("Gmail สำหรับกู้คืน (ถ้ามี)", False, False, "Gmail สำหรับกู้คืน"),
             ],
             self.window,
-            field_actions={2: "ยืนยัน"},
             submit_text="บันทึก",
         )
         dialog.inputs[0].setText(self.state.current_username)
         dialog.inputs[1].setText(self.state.current_nickname)
-        recovery_gmail, recovery_gmail_verified = (
-            self.database.get_recovery_gmail_status(self.state.current_user_id)
-        )
-        dialog.inputs[2].setText(recovery_gmail)
-        dialog.set_field_verified(2, recovery_gmail_verified, recovery_gmail)
-        dialog.field_action_requested.connect(
-            lambda index: self._verify_form_gmail(
-                dialog,
-                index,
-                self.state.current_user_id,
-            )
-        )
 
         def submit(values):
-            validation = self.database.validate_user_profile(
-                values[0],
-                values[1],
-                values[2],
-            )
+            validation = self.database.validate_user_profile(values[0], values[1])
             field_indexes = {
                 "username": 0,
                 "nickname": 1,
-                "recovery_gmail": 2,
             }
             if validation:
                 dialog.show_errors(
@@ -195,8 +176,6 @@ class VoiceDeviceMixin:
                     self.state.current_user_id,
                     values[0],
                     values[1],
-                    values[2],
-                    recovery_gmail_verified=dialog.is_field_verified(2),
                 )
             except ValueError as error:
                 dialog.show_error(str(error))

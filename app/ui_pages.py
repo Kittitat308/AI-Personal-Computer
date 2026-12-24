@@ -7,7 +7,6 @@ from app.ui_dialogs import (
     LoadingDialog,
     LoginPage,
     NoticeDialog,
-    OtpDialog,
     PopupDialog,
 )
 
@@ -909,6 +908,7 @@ class MainWindow(QMainWindow):
             ("แก้ไขชื่อผู้ใช้", "rename", "user"),
             ("จัดการใบหน้า", "face", "face"),
             ("เปลี่ยนรหัสผ่าน", "password", "lock"),
+            ("สร้างรหัสกู้คืนใหม่", "recovery_code", "restore"),
             ("ออกจากระบบ", "logout", "logout"),
         ):
             if key == "logout":

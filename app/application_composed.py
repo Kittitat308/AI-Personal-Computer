@@ -43,7 +43,6 @@ class DesktopApplication(
         self.stt_ready = False
         self.audio_queue = AudioQueue()
         self.tts_ready = False
-        self.recovery_email = RecoveryEmailSender(project_root)
         self.window = MainWindow()
         self.bridge = ThreadBridge()
         self.hotkeys = PushToTalkHotkey(
@@ -72,12 +71,7 @@ class DesktopApplication(
         self.recovery_face_count = 0
         self.recovery_scan_running = False
         self.recovery_target_user_id: int | None = None
-        self.otp_dialog: OtpDialog | None = None
-        self.otp_recipient = ""
-        self.otp_success_callback = None
-        self.otp_controls_account_dialog = False
-        self.otp_code = ""
-        self.otp_expires_at = 0.0
+        self.recovery_confirmed = None
         self.account_dialog_open = False
         self.logout_in_progress = False
         self.shutdown_started = False

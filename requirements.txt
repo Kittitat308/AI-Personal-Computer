@@ -1,8 +1,5 @@
 # Target system: Raspberry Pi OS Trixie (Debian 13, arm64, Python 3.13). PySide6 6.8.1 and
 # later ship Linux arm64 wheels that need glibc 2.39, so Debian 12 (Bookworm) cannot use them.
-google-api-python-client==2.201.0
-google-auth-oauthlib==1.5.0
-google-auth==2.56.0
 mcp==2.3.0
 numpy==2.4.6
 playwright==1.64.0

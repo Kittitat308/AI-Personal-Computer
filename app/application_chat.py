@@ -335,6 +335,7 @@ class ChatMixin:
                 "rename": self.rename_user,
                 "face": self.manage_face,
                 "password": self.change_password,
+                "recovery_code": self.new_recovery_code,
                 "logout": self.logout,
                 "text_size": self.change_text_size,
             },

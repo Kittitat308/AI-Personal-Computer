@@ -30,6 +30,12 @@ class PopupDialog(QDialog):
         super().showEvent(event)
         for button in self.findChildren(QPushButton):
             button.setCursor(Qt.PointingHandCursor)
+        self._fit_height()
+
+    def _fit_height(self) -> None:
+        """As high as the content. Qt itself stops at two thirds of the screen."""
+        wanted = max(self.card.heightForWidth(self.width()), self.card.sizeHint().height())
+        self.resize(self.width(), min(wanted, self.maximumHeight()))
         self._center()
 
     def event(self, event) -> bool:
@@ -37,8 +43,7 @@ class PopupDialog(QDialog):
         # A longer text came in: Qt does not make an open dialog higher for wrapped lines.
         if event.type() == QEvent.LayoutRequest and self.isVisible():
             if self.card.heightForWidth(self.width()) > self.height() < self.maximumHeight():
-                self.adjustSize()
-                self._center()
+                self._fit_height()
         return handled
 
     def _center(self) -> None:
@@ -95,7 +100,6 @@ class LoadingDialog(PopupDialog):
 class FormDialog(PopupDialog):
     submitted = Signal(list)
     secondary_requested = Signal()
-    field_action_requested = Signal(int)
 
     def __init__(
         self,
@@ -103,7 +107,6 @@ class FormDialog(PopupDialog):
         fields: list[tuple],
         parent=None,
         secondary_text: str | None = None,
-        field_actions: dict[int, str] | None = None,
         submit_text: str = "ยืนยัน",
     ):
         super().__init__(parent, 480)
@@ -111,9 +114,6 @@ class FormDialog(PopupDialog):
         self.field_labels: list[str] = []
         self.required_fields: list[bool] = []
         self.field_errors: list[QLabel] = []
-        self.field_action_buttons: dict[int, QPushButton] = {}
-        self.field_verified_values: dict[int, str] = {}
-        field_actions = field_actions or {}
         self.add_heading(title)
         # Only the fields scroll when the screen is too low; the buttons stay in view.
         self.fields = QWidget()
@@ -161,24 +161,7 @@ class FormDialog(PopupDialog):
             if secret:
                 field.setEchoMode(QLineEdit.Password)
             self.inputs.append(field)
-            field_index = len(self.inputs) - 1
-            if field_index in field_actions:
-                field_row = QHBoxLayout()
-                field_row.setSpacing(px(8))
-                field_row.addWidget(field, 1)
-                action = QPushButton(field_actions[field_index])
-                action.setObjectName("verifyEmail")
-                action.setFixedWidth(px(112))
-                action.setEnabled(False)
-                action.clicked.connect(
-                    lambda _checked=False, index=field_index:
-                    self.field_action_requested.emit(index)
-                )
-                self.field_action_buttons[field_index] = action
-                field_row.addWidget(action)
-                outer.addLayout(field_row)
-            else:
-                outer.addWidget(field)
+            outer.addWidget(field)
             error = QLabel("")
             error.setObjectName("error")
             error.setMinimumHeight(px(24))
@@ -202,11 +185,6 @@ class FormDialog(PopupDialog):
         )
         for index, field in enumerate(self.inputs):
             field.textChanged.connect(self._update_submit_enabled)
-            if index in self.field_action_buttons:
-                field.textChanged.connect(
-                    lambda text, field_index=index:
-                    self._field_action_text_changed(field_index, text)
-                )
             field.textChanged.connect(
                 lambda _text, field_index=index: self._clear_field_error(field_index)
             )
@@ -217,8 +195,6 @@ class FormDialog(PopupDialog):
             secondary.clicked.connect(self.secondary_requested)
             buttons.addWidget(secondary)
         cancel.setAutoDefault(False)
-        for action in self.field_action_buttons.values():
-            action.setAutoDefault(False)
         buttons.addStretch()
         for button in (cancel, self.submit_button):
             button.setMinimumWidth(px(104))
@@ -238,62 +214,14 @@ class FormDialog(PopupDialog):
         needed = max(self.fields.sizeHint().height(), self.fields.heightForWidth(width))
         others = self.sizeHint().height() - self.fields_scroll.sizeHint().height()
         self.fields_scroll.setMinimumHeight(min(needed, max(px(120), self.maximumHeight() - others)))
-        self.adjustSize()
-        self._center()
+        self._fit_height()
 
     def _update_submit_enabled(self) -> None:
         required_complete = bool(self.inputs) and all(
             not required or field.text().strip()
             for field, required in zip(self.inputs, self.required_fields)
         )
-        actions_valid = all(
-            not self.inputs[index].text().strip() or self.is_field_verified(index)
-            for index in self.field_action_buttons
-        )
-        self.submit_button.setEnabled(required_complete and actions_valid)
-
-    def set_field_verified(
-        self,
-        index: int,
-        verified: bool,
-        value: str | None = None,
-    ) -> None:
-        button = self.field_action_buttons.get(index)
-        if button is None:
-            return
-        current_value = self.inputs[index].text().strip()
-        if verified and current_value:
-            self.field_verified_values[index] = (
-                current_value if value is None else value.strip()
-            )
-            button.setText("ยืนยันแล้ว")
-            button.setObjectName("verifiedEmail")
-            button.setEnabled(False)
-        else:
-            self.field_verified_values.pop(index, None)
-            button.setText("ยืนยัน")
-            button.setObjectName("verifyEmail")
-            button.setEnabled(bool(current_value))
-        restyle(button)
-        self._update_submit_enabled()
-
-    def is_field_verified(self, index: int) -> bool:
-        return bool(self.inputs[index].text().strip()) and (
-            self.field_verified_values.get(index)
-            == self.inputs[index].text().strip()
-        )
-
-    def _field_action_text_changed(self, index: int, text: str) -> None:
-        verified_value = self.field_verified_values.get(index)
-        if verified_value is not None and verified_value != text.strip():
-            self.field_verified_values.pop(index, None)
-        button = self.field_action_buttons[index]
-        verified = self.is_field_verified(index)
-        button.setText("ยืนยันแล้ว" if verified else "ยืนยัน")
-        button.setObjectName("verifiedEmail" if verified else "verifyEmail")
-        button.setEnabled(bool(text.strip()) and not verified)
-        restyle(button)
-        self._update_submit_enabled()
+        self.submit_button.setEnabled(required_complete)
 
     def _clear_field_error(self, index: int) -> None:
         self.field_errors[index].clear()
@@ -323,8 +251,6 @@ class FormDialog(PopupDialog):
                     if label == wanted:
                         return index
             return None
-        elif "Gmail" in text or "อีเมล" in text:
-            wanted = "Gmail"
         else:
             return None
         for index, label in enumerate(self.field_labels):
@@ -483,155 +409,50 @@ class FaceScanDialog(PopupDialog):
         self.next_button.setEnabled(False)
 
 
-class OtpDialog(PopupDialog):
-    code_completed = Signal(str)
-    resend_requested = Signal()
+class RecoveryCodeDialog(PopupDialog):
+    """Shows a new recovery code, once. Closes only with its button, never by Esc."""
 
-    def __init__(self, masked_email: str, parent=None):
+    def __init__(self, code: str, parent=None):
         super().__init__(parent, 480)
-        self.setFocusPolicy(Qt.StrongFocus)
-        self._submitting = False
-        self._remaining_seconds = 0
-
         self.add_heading(
-            "ยืนยันอีเมล",
-            f"กรอกรหัส 6 หลักที่ส่งไปยัง {masked_email}\nรหัสจะหมดอายุใน 10 นาที",
+            "รหัสกู้คืนของคุณ",
+            "ใช้ตั้งรหัสผ่านใหม่เมื่อลืมรหัสผ่าน จดหรือบันทึกไว้ในที่ปลอดภัย "
+            "เพราะรหัสนี้แสดงเพียงครั้งเดียว",
         )
-        code_row = QHBoxLayout()
-        code_row.setSpacing(px(8))
-        self.code_inputs: list[QLabel] = []
-        for _index in range(6):
-            field = QLabel("")
-            field.setObjectName("otpDigit")
-            field.setFixedHeight(px(60))
-            field.setAlignment(Qt.AlignCenter)
-            self.code_inputs.append(field)
-            code_row.addWidget(field, 1)
-        self.card.addLayout(code_row)
-        self.error = QLabel("")
-        self.error.setObjectName("error")
-        self.error.setWordWrap(True)
-        self.card.addSpacing(px(8))
-        self.card.addWidget(self.error)
-        self.card.addSpacing(px(8))
-
+        self.code = QLabel(code)
+        self.code.setObjectName("recoveryCode")
+        self.code.setAlignment(Qt.AlignCenter)
+        self.code.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.card.addWidget(self.code)
+        self.card.addSpacing(px(14))
+        self.card.addWidget(self.muted_label(
+            "ถ้ารหัสนี้หายและไม่ได้ลงทะเบียนใบหน้าไว้ จะกู้คืนบัญชีไม่ได้"
+        ))
+        self.card.addSpacing(px(22))
         buttons = self.button_row()
-        self.resend_button = QPushButton("ส่งรหัสอีกครั้ง")
-        self.resend_button.setObjectName("linkButton")
-        self.resend_button.setFocusPolicy(Qt.NoFocus)
-        self.countdown = QLabel("")
-        self.countdown.setObjectName("muted")
-        cancel = QPushButton("ยกเลิก")
-        cancel.setMinimumWidth(px(104))
-        cancel.setFocusPolicy(Qt.NoFocus)
-        cancel.clicked.connect(self.reject)
-        self.resend_button.clicked.connect(self._request_resend)
-        buttons.addWidget(self.resend_button)
-        buttons.addWidget(self.countdown)
+        self.copy_button = QPushButton("คัดลอก")
+        self.copy_button.setIcon(make_icon("copy", px(16), color("text")))
+        self.copy_button.setIconSize(QSize(px(16), px(16)))
+        self.copy_button.setAutoDefault(False)
+        self.copy_button.clicked.connect(self._copy)
+        self.done_button = QPushButton("จดไว้แล้ว")
+        self.done_button.setObjectName("primary")
+        self.done_button.setAutoDefault(False)
+        self.done_button.clicked.connect(self.accept)
+        buttons.addWidget(self.copy_button)
         buttons.addStretch()
-        buttons.addWidget(cancel)
+        buttons.addWidget(self.done_button)
+        for button in (self.copy_button, self.done_button):
+            button.setMinimumWidth(px(124))
         self.card.addLayout(buttons)
 
-        self.timer = QTimer(self)
-        self.timer.setInterval(1_000)
-        self.timer.timeout.connect(self._tick)
-        self._refresh_code_fields()
-        self.set_sending()
+    def _copy(self) -> None:
+        QApplication.clipboard().setText(self.code.text())
+        self.copy_button.setText("คัดลอกแล้ว")
+        self.copy_button.setIcon(make_icon("check", px(16), color("success")))
 
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        self.setFocus(Qt.OtherFocusReason)
-
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        if self._submitting:
-            event.accept()
-            return
-        text = event.text()
-        if len(text) == 1 and text in "0123456789":
-            for field in self.code_inputs:
-                if not field.text():
-                    field.setText(text)
-                    break
-            self.error.clear()
-            self._refresh_code_fields()
-            self._submit_if_complete()
-            event.accept()
-            return
-        if event.key() in (Qt.Key_Backspace, Qt.Key_Delete):
-            for field in reversed(self.code_inputs):
-                if field.text():
-                    field.clear()
-                    break
-            self.error.clear()
-            self._refresh_code_fields()
-            event.accept()
-            return
-        event.accept()
-
-    def _submit_if_complete(self) -> None:
-        code = "".join(field.text() for field in self.code_inputs)
-        if len(code) != 6:
-            return
-        self._submitting = True
-        self._refresh_code_fields()
-        self.code_completed.emit(code)
-
-    def _refresh_code_fields(self) -> None:
-        active_index = next(
-            (index for index, field in enumerate(self.code_inputs) if not field.text()),
-            -1,
-        )
-        for index, field in enumerate(self.code_inputs):
-            field.setProperty("active", index == active_index and not self._submitting)
-            field.setEnabled(not self._submitting)
-            restyle(field)
-
-    def reset_code(self, message: str) -> None:
-        self._submitting = False
-        for field in self.code_inputs:
-            field.clear()
-        self.error.setText(message)
-        self._refresh_code_fields()
-        self.setFocus(Qt.OtherFocusReason)
-
-    def set_sending(self) -> None:
-        self.resend_button.setEnabled(False)
-        self.resend_button.setText("กำลังส่งรหัส...")
-        self.countdown.clear()
-
-    def start_resend_cooldown(self, seconds: int = 60) -> None:
-        self._remaining_seconds = seconds
-        self.resend_button.setText("ส่งรหัสอีกครั้ง")
-        self.resend_button.setEnabled(False)
-        self._update_countdown()
-        self.timer.start()
-        self.setFocus(Qt.OtherFocusReason)
-
-    def show_send_error(self, message: str) -> None:
-        self.timer.stop()
-        self._remaining_seconds = 0
-        self.resend_button.setText("ส่งรหัสอีกครั้ง")
-        self.resend_button.setEnabled(True)
-        self.countdown.clear()
-        self.error.setText(message)
-
-    def _request_resend(self) -> None:
-        self.set_sending()
-        self.resend_requested.emit()
-
-    def _tick(self) -> None:
-        self._remaining_seconds -= 1
-        if self._remaining_seconds <= 0:
-            self.timer.stop()
-            self.resend_button.setEnabled(True)
-            self.countdown.clear()
-            return
-        self._update_countdown()
-
-    def _update_countdown(self) -> None:
-        self.countdown.setText(
-            f"ได้ใน {self._remaining_seconds} วินาที"
-        )
+    def reject(self) -> None:
+        pass  # Esc or closing the window: the code would be lost
 
 
 class NoticeDialog(PopupDialog):

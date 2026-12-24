@@ -17,7 +17,7 @@ from app.ui_dialogs import (
     LoadingDialog,
     LoginPage,
     NoticeDialog,
-    OtpDialog,
+    RecoveryCodeDialog,
 )
 from app.ui_pages import ChatPage, MainWindow, SkillsDialog, numpy_to_pixmap
 
@@ -33,8 +33,8 @@ __all__ = [
     "MainWindow",
     "MessageInput",
     "NoticeDialog",
-    "OtpDialog",
     "ProfileButton",
+    "RecoveryCodeDialog",
     "SkillsDialog",
     "ToggleSwitch",
     "clear_layout",

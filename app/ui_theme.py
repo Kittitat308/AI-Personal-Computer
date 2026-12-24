@@ -80,10 +80,6 @@ QPushButton#primary:pressed { background: $solid_pressed; border-color: $solid_p
 QPushButton#primary:disabled { background: $field; color: $disabled; border-color: $field; }
 QPushButton#danger { background: $danger_fill; color: white; border-color: $danger_fill; font-weight: 600; }
 QPushButton#danger:hover { background: $danger_hover; border-color: $danger_hover; }
-QPushButton#verifyEmail { color: $warning; border-color: $warning; font-weight: 600; }
-QPushButton#verifyEmail:hover { background: $warning; color: $on_solid; }
-QPushButton#verifyEmail:disabled { background: $side; color: $disabled; border-color: $line; }
-QPushButton#verifiedEmail:disabled { background: $success_soft; color: $success; border-color: $success_soft; }
 
 QLineEdit, QComboBox { background: $field; border: 1px solid $border; border-radius: @10; padding: @9 @14; min-height: @24; selection-background-color: #555555; selection-color: white; }
 QLineEdit:focus, QComboBox:focus { border-color: $text; }
@@ -124,9 +120,6 @@ QLabel#fieldRequired { color: $danger; font-size: @14; }
 QPushButton#linkButton { background: transparent; color: $muted; border: none; padding: @9 @4; }
 QPushButton#linkButton:hover { color: $text; }
 QPushButton#linkButton:disabled { color: $disabled; }
-QLabel#otpDigit { background: $field; border: 1px solid $border; border-radius: @10; font-size: @26; font-weight: 600; }
-QLabel#otpDigit[active="true"] { border: 2px solid $text; }
-QLabel#otpDigit:disabled { color: $disabled; }
 QProgressBar { background: $field; border: none; border-radius: @2; }
 QProgressBar::chunk { background: $text; border-radius: @2; }
 
@@ -149,6 +142,7 @@ QLabel#greeting { font-size: @26; font-weight: 600; }
 QLabel#greetingHint { color: $muted; font-size: @15; }
 QTextEdit { background: transparent; border: none; selection-background-color: #555555; selection-color: white; }
 QTextEdit#msgUser { background: $field; border-radius: @14; font-size: @15; }
+QLabel#recoveryCode { background: $field; border: 1px solid $border; border-radius: @12; padding: @16; font-family: Consolas, "DejaVu Sans Mono", monospace; font-size: @26; font-weight: 600; }
 QTextEdit#notice { color: $muted; font-size: @15; }
 QTextEdit#notice QWidget { background: transparent; }
 QTextEdit#msgAi { font-size: @16; }
