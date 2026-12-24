@@ -14,7 +14,7 @@ first time.
   one here. After you finish, the system checks every skill you changed or
   added, then puts them into use. Skills you did not touch stay as they are.
 - It also holds `words.txt`, the list of names that speech-to-text writes in
-  English (see "Names in English"). Edit it there when a request needs it.
+  English (see "Names in English"). Edit it there only in the case described there.
 - Change only the skills the request needs. Never delete a skill folder.
 - When you finish, reply with one JSON object and nothing else:
   - `{"status": "done", "summary": "แก้ไขเรื่อง<topic>เสร็จแล้วครับ"}`
@@ -37,7 +37,7 @@ Check the steps in order:
 
 | Step | Signs it went wrong | Fix |
 |---|---|---|
-| Speech to text | The Thai text is not what the user would have said | A name of an app or website written in Thai, or misspelled: add the heard spelling to `words.txt`. Anything else: `cannot` (speech recognition is not a skill) |
+| Speech to text | The Thai text is not what the user would have said | An English name written in Thai letters that made Chat go wrong: see "Names in English". Anything else: `cannot` (speech recognition is not a skill) |
 | Chat | The Thai text is right, but Chat chose the wrong skill or none | Add a short example of the user's request to `examples` of the skill that should have been chosen, or sharpen its `description`; check that no other skill's description or examples also match |
 | Only talking | The user only talked (a feeling, a remark, a question for conversation), but Chat chose a skill | Change nothing and return `cannot`: tests showed that rewording a skill does not stop this and makes real requests fail |
 | No such skill | No existing skill can do what the user asked | Create a new skill |
@@ -133,10 +133,12 @@ line with the name on the left, so Chat and the Worker see `YouTube`, not
 
 `YouTube = ยูทูป, ยูทูบ, ยูทู๊บ`
 
-- When a new skill works with an app or website name, add a line for it with
-  the Thai spellings people use, unless a line exists already.
-- When a record shows a name heard as another spelling, add that spelling to
-  its line.
+- Change this file only when both are true: the user's request itself has an
+  English name written in Thai letters, and Chat went wrong because of it (it
+  chose the wrong skill, or none). Then add only the spelling in the request,
+  to the name's line or a new one.
+- If Chat chose the right skill, or the request has the name in English
+  letters, leave this file as it is, even when you add that name to a skill.
 - A short Thai spelling can hide inside a longer Thai word (ไลน์ is in
   ออนไลน์). Leave out spellings that could match ordinary Thai words.
 - Keep every line that is there; one list serves all users.
