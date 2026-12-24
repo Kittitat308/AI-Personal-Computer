@@ -8,7 +8,7 @@ once into a cached session, and each request continues a clone of it.
 With history on, Chat keeps a running session of the recent turns, including
 the data that read-only skills returned, and saves each finished turn in the
 background while the answer is spoken. A Worker keeps its session while its
-skill is used again; the email skill's session is parked rather than closed.
+skill is used again; a KEEP_SESSION_SKILLS session is parked rather than closed.
 """
 import asyncio
 import json

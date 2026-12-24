@@ -59,10 +59,10 @@ HISTORY_TURNS = int(os.getenv("HISTORY_TURNS", "").strip() or 6)
 WORKER_HISTORY_TURNS = int(os.getenv("WORKER_HISTORY_TURNS", "").strip() or 2)
 # Skills whose tool results Chat also sees, so it can answer follow-up
 # questions about the data or send them back to that skill.
-RAW_DATA_SKILLS = _names(os.getenv("RAW_DATA_SKILLS", "check_email,check_schedule"))
+RAW_DATA_SKILLS = _names(os.getenv("RAW_DATA_SKILLS", ""))
 # Skills whose Worker session stays open when another skill is used, so it
 # keeps the data it read (it is rebuilt when nearly full).
-KEEP_SESSION_SKILLS = _names(os.getenv("KEEP_SESSION_SKILLS", "check_email"))
+KEEP_SESSION_SKILLS = _names(os.getenv("KEEP_SESSION_SKILLS", ""))
 # Tokens each session may hold (LiteRT-LM max_num_tokens). 8192 costs about
-# 100 MB more than 4096 and lets a kept email session hold several reads.
+# 100 MB more than 4096 and lets a kept session hold several reads.
 MAX_TOKENS = int(os.getenv("MAX_TOKENS", "").strip() or 8192)

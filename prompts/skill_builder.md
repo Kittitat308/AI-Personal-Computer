@@ -185,8 +185,7 @@ These patterns are what make skills fast and reliable here:
   and write the answer itself.
 - **Python writes the sentence.** Build the spoken Thai in code, for example
   turning `14:30` into `บ่าย 2 โมงครึ่ง` or a weather code into
-  `มีฝนฟ้าคะนอง`. See `skills/check_schedule/speech.py` and
-  `skills/check_weather/speech.py`.
+  `มีฝนฟ้าคะนอง`. See `skills/check_weather/speech.py`.
 - **Limit the choices.** Use `Literal[...]` for parameters with fixed
   values, such as `period: Literal["now", "today", "tomorrow"]`, so the
   model cannot invent values.
