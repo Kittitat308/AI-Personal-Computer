@@ -4,23 +4,9 @@ import time
 
 from core.ai_controller import AIController
 from core.config import TTS_ENABLED
-from core.skill_registry import remove_skill, restore_default_skill
 from speech.hardware import microphone_available, speaker_available
 from speech.recorder import ManualRecorder
 from speech.stt import STTService
-
-
-def run_skill_command(message: str) -> None:
-    command, _, skill_id = message.partition(" ")
-    try:
-        if command == "/restore":
-            restore_default_skill(skill_id.strip())
-            print(f"คืน Skill {skill_id.strip()} เป็นค่าเริ่มต้นแล้ว\n")
-        else:
-            remove_skill(skill_id.strip())
-            print(f"ลบ Skill {skill_id.strip()} แล้ว\n")
-    except (ValueError, OSError) as error:
-        print(f"ไม่สำเร็จ: {error}\n")
 
 
 async def listen(recorder: ManualRecorder | None, stt: STTService | None) -> str:
@@ -77,8 +63,7 @@ async def main() -> None:
         if has_microphone:
             print("กด Enter เพื่อเริ่มพูด และกด Enter อีกครั้งเพื่อหยุด (หรือพิมพ์ข้อความแทนการพูด)")
         print("พูดหรือพิมพ์ 'ปิดระบบ' หรือพิมพ์ 'c' แล้วกด Enter เพื่อปิดระบบทั้งหมด")
-        print("พิมพ์ '/restore <ชื่อ skill>' เพื่อคืน skill เป็นค่าเริ่มต้น")
-        print("พิมพ์ '/remove <ชื่อ skill>' เพื่อลบ skill ถาวร\n")
+        print("หน้านี้ใช้ Skill เริ่มต้นของระบบ ไม่ใช่ของบัญชีใด\n")
 
         while True:
             try:
@@ -96,9 +81,6 @@ async def main() -> None:
             print(f"\nคุณ: {message}")
             if STTService.is_shutdown_command(message):
                 break
-            if message.startswith(("/restore ", "/remove ")):
-                run_skill_command(message)
-                continue
 
             turn_started = time.perf_counter()
             try:

@@ -17,23 +17,7 @@ class AIController:
         # Which skills the signed-in user has on. Chat also sees those switched off: with one
         # hidden it chose the nearest other skill (volume down for "louder").
         self.skill_enabled: Callable[[str], bool] = lambda skill_id: True
-        # Which skills Chat sees; not those Claude made for another user.
-        self.skill_listed: Callable[[str], bool] = lambda skill_id: True
         self._turn: dict | None = None  # the request whose skill is still running
-
-    def _catalog(self) -> dict[str, str]:
-        return {
-            skill_id: description
-            for skill_id, description in self.registry.catalog().items()
-            if self.skill_listed(skill_id)
-        }
-
-    def _examples(self) -> dict[str, tuple[str, ...]]:
-        return {
-            skill_id: examples
-            for skill_id, examples in self.registry.examples().items()
-            if self.skill_listed(skill_id)
-        }
 
     async def build_skills(self, request: str, progress=None) -> dict:
         """Claude creates, changes or fixes skills for ``request``; see core.skill_builder."""
@@ -52,7 +36,7 @@ class AIController:
         # list differs between users; Chat's prompt follows both, in the background.
         await self.local_ai.wait_for_save()
         await self.registry.refresh()
-        await self.local_ai.update_skills(self._catalog(), self._examples())
+        await self.local_ai.update_skills(self.registry.catalog(), self.registry.examples())
         skill, respond = await self.local_ai.choose(message)
         if skill and not self.skill_enabled(skill):
             # Not remembered: Chat would repeat this answer once the skill is on again.
@@ -60,7 +44,7 @@ class AIController:
             return {"respond": f"Skill {name} ปิดอยู่ครับ เปิดได้ที่หน้าจัดการ Skill", "task": None,
                     "translation": None}
         task = {"skill_id": skill, "request": message} if skill else None
-        result = validate_chat_result({"respond": respond, "task": task}, set(self._catalog()))
+        result = validate_chat_result({"respond": respond, "task": task}, set(self.registry.catalog()))
         if task is None:
             self.local_ai.remember(message, "", [], result["respond"])
         else:
@@ -109,12 +93,12 @@ class AIController:
         With ``wait_for``, returns once Chat and these skills are ready."""
         async with self.task_lock:  # never while a request uses a skill
             await self.registry.refresh()
-            await self.local_ai.update_skills(self._catalog(), self._examples())
+            await self.local_ai.update_skills(self.registry.catalog(), self.registry.examples())
         if wait_for is not None:
             await self.local_ai.wait_until_read(wait_for)
 
     async def start(self) -> None:
-        await self.local_ai.start(self._catalog(), self._examples())
+        await self.local_ai.start(self.registry.catalog(), self.registry.examples())
 
     async def close(self) -> None:
         try:

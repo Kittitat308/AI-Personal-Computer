@@ -18,5 +18,4 @@ models/*.xnnpack_cache
 data/*
 !data/.gitkeep
 bin/
-saved_skills/
 speech/tts/sounds/

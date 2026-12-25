@@ -210,13 +210,7 @@ class ChatMixin:
             synthesized.add_done_callback(show)
 
     def _skill_enabled(self, skill_id: str) -> bool:
-        if skill_id in self.skill_choices:
-            return self.skill_choices[skill_id]
-        return (DEFAULT_SKILL_DIR / skill_id).is_dir()
-
-    def _skill_listed(self, skill_id: str) -> bool:
-        """The system's own skills, and others this user has switched on or off."""
-        return skill_id in self.skill_choices or (DEFAULT_SKILL_DIR / skill_id).is_dir()
+        return self.skill_choices.get(skill_id, True)
 
     def open_skills(self) -> None:
         if not self.state.logged_in:
@@ -244,7 +238,7 @@ class ChatMixin:
                 ],
             }
             for source in ("saved", "default"):
-                versions = skill_versions(source)
+                versions = self.controller.registry.versions(source)
                 data[source] = [{"id": skill_id,
                                  "description": versions[skill_id].summary or versions[skill_id].description,
                                  "version": versions[skill_id].version}
@@ -253,7 +247,7 @@ class ChatMixin:
 
     def _save_skill(self, skill_id: str) -> None:
         try:
-            save_skill(skill_id)
+            self.controller.registry.save_skill(skill_id)
         except (ValueError, OSError) as error:
             self._show_error(f"บันทึก Skill ไม่สำเร็จ: {error}")
             return
@@ -267,14 +261,15 @@ class ChatMixin:
             "คืนค่า",
             self.skills_dialog,
         )
+        folders = self.controller.registry.folders
         if dialog.exec():
-            asyncio.create_task(self._restore_skill_async(skill_id, source, name))
+            asyncio.create_task(self._restore_skill_async(skill_id, source, name, folders))
 
-    async def _restore_skill_async(self, skill_id: str, source: str, name: str) -> None:
+    async def _restore_skill_async(self, skill_id: str, source: str, name: str, folders) -> None:
         try:
             # Waits for a running request, so no task uses the skill as it is replaced.
             async with self.controller.task_lock:
-                await self.controller.registry.restore_skill(skill_id, source)
+                await self.controller.registry.restore_skill(skill_id, source, folders)
         except (ValueError, OSError) as error:
             self._show_error(f"คืนค่า Skill ไม่สำเร็จ: {error}")
             return
@@ -321,14 +316,16 @@ class ChatMixin:
             result = {"status": "failed", "message": "ตรวจรายงานไม่สำเร็จครับ", "error": str(error)}
         if self.database.get_user(user_id) is None:
             return  # the account was deleted meanwhile
-        # A skill Claude made for this user is on for them only; others turn it on themselves.
+        # A new skill is on, also when one of the same name was once switched off.
         for skill_id in result.get("created", []):
             await asyncio.to_thread(self.database.set_skill_enabled, user_id, skill_id, True)
             if self.state.current_user_id == user_id:
                 self.skill_choices[skill_id] = True
-        if result.get("installed"):
+        if result.get("installed") and self.state.current_user_id == user_id:
             # Told only when the next request can use the change without waiting.
             await self.controller.prepare_skills(result["installed"])
+            if self.skills_dialog is not None and self.skills_dialog.isVisible():
+                await self._refresh_skills_dialog()  # left open meanwhile
         # Kept with the report, so what Claude did can be looked at later.
         reports = self.project_root / "data" / "users" / str(user_id) / "reports"
         reports.mkdir(parents=True, exist_ok=True)

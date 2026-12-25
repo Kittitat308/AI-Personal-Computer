@@ -40,7 +40,6 @@ class DesktopApplication(
         self.skill_choices: dict[str, bool] = {}
         self.skills_dialog: SkillsDialog | None = None
         self.controller.skill_enabled = self._skill_enabled
-        self.controller.skill_listed = self._skill_listed
         self.stt = GUISTTService()
         self.stt_ready = False
         self.audio_queue = AudioQueue()

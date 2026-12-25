@@ -22,7 +22,7 @@ from typing import Any, Callable
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from core.config import PROMPT_DIR, SERVICE_DIR, SKILL_DIR
+from core.config import PROJECT_ROOT, PROMPT_DIR, SERVICE_DIR
 from speech.stt.text_fix import WORDS_PATH
 from core.skill_registry import (
     SERVICE_USAGE_FILE,
@@ -109,7 +109,7 @@ def _claude_arguments(workspace: Path) -> list[str]:
     denied = [
         *(f"Bash({python} -m pip *)" for python in pythons), "Bash(pip install *)", "Bash(sudo *)",
         "Bash(rm -rf *)", *(f"Bash({python} *{SKILL_ACTION_FILE}*)" for python in pythons),
-        f"Read({SKILL_DIR.parent}/**)",
+        f"Read({PROJECT_ROOT}/**)",
     ]
     settings: dict[str, Any] = {}
     if platform.system() == "Linux":
@@ -297,13 +297,15 @@ async def build_skills(
     Returns ``{"status", "message", "installed"}``: status is Claude's (done,
     no_change, cannot) or "failed"; message is one Thai sentence for the user.
     ``install_lock`` is held while skills are replaced, so no task uses a skill
-    half way through.
+    half way through. The skills belong to the account signed in at the start, even
+    when someone else is by the time Claude is done.
     """
+    folders = registry.folders
     workspace = Path(tempfile.mkdtemp(prefix="ai_pc_skill_builder_"))
     # Outside the folder Claude may edit.
     originals = workspace.parent / f"{workspace.name}_originals"
     try:
-        shutil.copytree(SKILL_DIR, originals, ignore=IGNORED)
+        shutil.copytree(folders.active, originals, ignore=IGNORED)
         shutil.copytree(originals, workspace / "skills")
         shutil.copyfile(WORDS_PATH, workspace / WORDS_FILE)
 
@@ -331,12 +333,12 @@ async def build_skills(
                     "message": "แก้ skill ไม่สำเร็จ ยังใช้ skill เดิมอยู่ครับ",
                     "installed": [], "problems": problems}
 
-        created = [name for name in changed if not (SKILL_DIR / name).is_dir()]
+        created = [name for name in changed if not (folders.active / name).is_dir()]
         words_changed = not filecmp.cmp(workspace / WORDS_FILE, WORDS_PATH, shallow=False)
         async with install_lock:
             for name in changed:
-                stamp_next_version(name, workspace / "skills" / name)
-                await registry.install_skill(name, workspace / "skills" / name)
+                stamp_next_version(name, workspace / "skills" / name, folders)
+                await registry.install_skill(name, workspace / "skills" / name, folders)
             if words_changed:
                 # Read again on the next request; no restart needed.
                 shutil.copyfile(workspace / WORDS_FILE, WORDS_PATH)

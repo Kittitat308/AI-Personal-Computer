@@ -7,18 +7,15 @@ from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PROMPT_DIR = PROJECT_ROOT / "prompts"
-SKILL_DIR = PROJECT_ROOT / "skills"
+# The system's own skills. Nothing changes them here: each account works with its own copies
+# (see SkillFolders). Raise "version" in skill.json when changing one, so the skill page
+# shows that an account has another version and can take this one.
+DEFAULT_SKILL_DIR = PROJECT_ROOT / "skills"
 # Tools that several skills share, such as one browser; a skill names the
 # ones it needs in skill.json "uses".
 SERVICE_DIR = PROJECT_ROOT / "services"
-# Untouched copies of the system's own skills. The skills in SKILL_DIR may be
-# edited, so these are what a skill is restored from.
-DEFAULT_SKILL_DIR = PROJECT_ROOT / "default_skills"
-# The version of each skill the user chose to keep, shared by every user.
-# It starts as a copy of the system's own skills; the user saves over it.
-SAVED_SKILL_DIR = PROJECT_ROOT / "saved_skills"
 MODEL_DIR = PROJECT_ROOT / "models"
-# One folder per signed-in user for their tokens and browser profile.
+# One folder per account for its skills, tokens and browser profile.
 USER_DATA_ROOT = PROJECT_ROOT / "data" / "users"
 # Each skill folder keeps the local AI's instructions in this file.
 SKILL_INSTRUCTION_FILE = "skill.md"
