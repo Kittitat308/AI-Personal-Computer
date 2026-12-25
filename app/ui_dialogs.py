@@ -337,6 +337,133 @@ class LoginPage(QWidget):
         self.camera.setPixmap(pixmap)
 
 
+class LockPage(QWidget):
+    """In front of the chat until its owner is back. The password box is always there;
+    the camera is shown when the owner can also be recognised by face."""
+
+    password_submitted = Signal(str)
+    forgot_requested = Signal()
+    switch_requested = Signal()
+    other_user_requested = Signal()
+    input_used = Signal()  # the mouse or a key
+
+    def __init__(self):
+        super().__init__()
+        self.page = QVBoxLayout(self)
+        self.camera = CameraView("กำลังเปิดกล้อง...")
+        self.name = QLabel()
+        self.name.setObjectName("title")
+        self.status = QLabel()
+        self.status.setObjectName("muted")
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.Password)
+        self.password.setPlaceholderText("รหัสผ่าน")
+        self.submit_button = QPushButton("ยืนยัน")
+        self.submit_button.setObjectName("primary")
+        self.error = QLabel()
+        self.error.setObjectName("error")
+        for label in (self.name, self.status, self.error):
+            label.setAlignment(Qt.AlignCenter)
+            label.setWordWrap(True)
+        self.other_button = QPushButton()
+        self.forgot_button = QPushButton("ลืมรหัสผ่าน")
+        self.switch_button = QPushButton("เปลี่ยนผู้ใช้")
+        for button in (self.forgot_button, self.switch_button):
+            button.setObjectName("linkButton")
+        self.password.returnPressed.connect(self._submit)
+        self.password.textEdited.connect(lambda _text: self.error.clear())
+        self.submit_button.clicked.connect(self._submit)
+        self.other_button.clicked.connect(self.other_user_requested)
+        self.forgot_button.clicked.connect(self.forgot_requested)
+        self.switch_button.clicked.connect(self.switch_requested)
+        self.entry = QHBoxLayout()
+        self.entry.addStretch()
+        self.entry.addWidget(self.password)
+        self.entry.addWidget(self.submit_button)
+        self.entry.addStretch()
+        self.links = QHBoxLayout()
+        self.links.addStretch()
+        self.links.addWidget(self.forgot_button)
+        self.links.addWidget(self.switch_button)
+        self.links.addStretch()
+        self.page.addStretch()
+        self.page.addWidget(self.camera, alignment=Qt.AlignCenter)
+        self.page.addWidget(self.name)
+        self.page.addWidget(self.status)
+        self.page.addLayout(self.entry)
+        self.page.addWidget(self.error)
+        self.page.addWidget(self.other_button, alignment=Qt.AlignCenter)
+        self.page.addLayout(self.links)
+        self.page.addStretch()
+        for widget in (self, *self.findChildren(QWidget)):
+            widget.setMouseTracking(True)
+            widget.installEventFilter(self)
+        self.start("", False)
+        self.apply_scale()
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() in (QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.KeyPress):
+            self.input_used.emit()
+        return super().eventFilter(watched, event)
+
+    def show_camera_hint(self, waiting: bool) -> None:
+        self.status.setText(
+            "ขยับเมาส์แล้วมองกล้องเพื่อใช้งานต่อ" if waiting else "มองกล้องเพื่อใช้งานต่อ"
+        )
+
+    def start(self, nickname: str, use_camera: bool, waiting: bool = False) -> None:
+        self.name.setText(nickname)
+        self.camera.setVisible(use_camera)
+        if use_camera:
+            self.show_camera_hint(waiting)
+        else:
+            self.status.setText("ใส่รหัสผ่านเพื่อใช้งานต่อ")
+        self.password.clear()
+        self.error.clear()
+        self.offer_user("")
+        self.password.setFocus()
+
+    def offer_user(self, nickname: str) -> None:
+        """A button for someone else with an account in front of the camera."""
+        self.other_button.setText(f"เข้าใช้เป็น {nickname}")
+        self.other_button.setVisible(bool(nickname))
+
+    def show_error(self, message: str) -> None:
+        self.error.setText(message)
+        self.password.clear()
+        self.password.setFocus()
+
+    def _submit(self) -> None:
+        if self.password.text():
+            self.password_submitted.emit(self.password.text())
+
+    def apply_scale(self) -> None:
+        self.page.setContentsMargins(px(24), px(16), px(24), px(16))
+        self.page.setSpacing(px(10))
+        self.entry.setSpacing(px(10))
+        self.links.setSpacing(px(20))
+        self.password.setFixedWidth(px(260))
+        self.submit_button.setFixedWidth(px(110))
+        for button in (
+            self.submit_button, self.other_button, self.forgot_button, self.switch_button
+        ):
+            button.setCursor(Qt.PointingHandCursor)
+        self._fit_camera()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_camera()
+
+    def _fit_camera(self) -> None:
+        """16:9, as large as the page leaves room for."""
+        height = min(self.height() - px(345), px(400), (self.width() - px(48)) * 9 // 16)
+        height = max(px(130), height)
+        self.camera.setFixedSize(height * 16 // 9, height)
+
+    def show_frame(self, pixmap: QPixmap) -> None:
+        self.camera.setPixmap(pixmap)
+
+
 class FaceScanDialog(PopupDialog):
     next_requested = Signal()
     retry_requested = Signal()

@@ -21,6 +21,7 @@ class VoiceDeviceMixin:
     def _on_manual_mic_requested(self, start: bool) -> None:
         if (
             not self.state.logged_in
+            or self.state.locked
             or not self.state.microphone_enabled
             or self.state.voice_mode != "normal"
             or self.state.assistant_busy
@@ -45,6 +46,7 @@ class VoiceDeviceMixin:
     async def _start_manual_recording(self) -> None:
         if (
             not self.state.logged_in
+            or self.state.locked
             or not self.state.microphone_enabled
             or self.state.voice_mode != "normal"
             or self.state.assistant_busy
@@ -52,12 +54,15 @@ class VoiceDeviceMixin:
             return
         try:
             await asyncio.to_thread(self.manual_recorder.start)
+            if self.state.locked:
+                await asyncio.to_thread(self.manual_recorder.stop)
+                return
             self.window.chat.set_manual_recording(True)
         except Exception as error:
             self._show_error(f"เปิดไมโครโฟนไม่สำเร็จ: {error}")
 
     def _on_push_to_talk_pressed(self) -> None:
-        if self.push_to_talk_held:
+        if self.push_to_talk_held or self.state.locked:
             return
         self.push_to_talk_held = True
         asyncio.create_task(self._start_push_to_talk())
@@ -400,7 +405,9 @@ class VoiceDeviceMixin:
 
     def _show_error(self, message: str) -> None:
         print(f"ERROR: {message}")
-        if self.state.logged_in:
+        if self.state.locked:
+            self.window.chat.show_activity_error(message)  # for the owner, not on the lock page
+        elif self.state.logged_in:
             self._show_notice("เกิดข้อผิดพลาด", message, error=True)
         else:
             self.window.login.status.setText(message)

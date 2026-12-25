@@ -5,6 +5,7 @@ from app.application_support import *
 from app.application_accounts import AccountMixin
 from app.application_chat import ChatMixin
 from app.application_lifecycle import LifecycleMixin
+from app.application_lock import LockMixin
 from app.application_voice import VoiceDeviceMixin
 
 
@@ -18,6 +19,7 @@ class ThreadBridge(QObject):
 
 class DesktopApplication(
     LifecycleMixin,
+    LockMixin,
     AccountMixin,
     ChatMixin,
     VoiceDeviceMixin,
@@ -60,10 +62,21 @@ class DesktopApplication(
         self.operation_canceling = False
         self.session_lock = asyncio.Lock()
         self.latest_frame = None
+        self.last_picture = None
+        self.camera_lost_since: float | None = None
+        self.camera_next_try = 0.0
+        self.camera_reopening = False
         self.login_face_count = 0
         self.face_check_running = False
         self.presence_check_running = False
         self.presence_missing_count = 0
+        self.locked_since = 0.0
+        self.lock_next_scan = 0.0
+        self.lock_check_running = False
+        self.lock_wait_for_owner = False
+        self.lock_face_seen = 0.0
+        self.lock_other_user = None
+        self.lock_other_seen = 0.0
         self.registration_dialog: FaceScanDialog | None = None
         self.registration_embeddings: list[np.ndarray] = []
         self.registration_scan_running = False
@@ -87,6 +100,9 @@ class DesktopApplication(
         self.presence_timer = QTimer()
         self.presence_timer.setInterval(60_000)
         self.presence_timer.timeout.connect(self._schedule_presence_check)
+        self.lock_timer = QTimer()
+        self.lock_timer.setInterval(1_000)
+        self.lock_timer.timeout.connect(self._lock_tick)
         self.registration_timer = QTimer()
         self.registration_timer.setInterval(700)
         self.registration_timer.timeout.connect(self._schedule_registration_scan)
@@ -101,6 +117,11 @@ class DesktopApplication(
         self.bridge.stop_requested.connect(self.stop_current_operation)
         self.window.login.sign_in_requested.connect(self.open_sign_in)
         self.window.login.register_requested.connect(self.open_registration_without_face)
+        self.window.lock.password_submitted.connect(self._unlock_with_password)
+        self.window.lock.input_used.connect(self._on_lock_input)
+        self.window.lock.forgot_requested.connect(self._lock_forgot_password)
+        self.window.lock.switch_requested.connect(self._switch_user)
+        self.window.lock.other_user_requested.connect(self._switch_to_other_user)
         self.window.close_requested.connect(self._request_shutdown)
         self.window.chat.message_submitted.connect(self._on_typed_message)
         self.window.chat.profile_requested.connect(self.open_profile_menu)

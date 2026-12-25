@@ -133,6 +133,11 @@ def make_icon(kind: str, size: int = 28, color: str = "#ededed") -> QIcon:
         painter.drawPoint(QPointF(10 * scale, 12 * scale))
         painter.drawPoint(QPointF(18 * scale, 12 * scale))
         painter.drawArc(QRectF(9 * scale, 12 * scale, 10 * scale, 8 * scale), 200 * 16, 140 * 16)
+    elif kind == "key":
+        painter.drawEllipse(QPointF(9 * scale, 14 * scale), 5 * scale, 5 * scale)
+        painter.drawLine(QPointF(14 * scale, 14 * scale), QPointF(25 * scale, 14 * scale))
+        painter.drawLine(QPointF(24 * scale, 14 * scale), QPointF(24 * scale, 19 * scale))
+        painter.drawLine(QPointF(19 * scale, 14 * scale), QPointF(19 * scale, 18 * scale))
     elif kind == "lock":
         painter.drawRoundedRect(QRectF(5 * scale, 12 * scale, 18 * scale, 13 * scale), 2, 2)
         painter.drawArc(QRectF(8 * scale, 3 * scale, 12 * scale, 15 * scale), 0, 180 * 16)

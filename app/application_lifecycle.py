@@ -1,6 +1,10 @@
 from app.application_support import *
 
 
+CAMERA_LOST_SECONDS = 2  # without a new picture: the camera is opened again
+CAMERA_RETRY_SECONDS = 5
+
+
 class LifecycleMixin:
     async def start(self) -> None:
         # The local AI loads while the user signs in; the first message waits for it.
@@ -115,6 +119,7 @@ class LifecycleMixin:
         self.preview_timer.stop()
         self.login_timer.stop()
         self.presence_timer.stop()
+        self.lock_timer.stop()
         self.registration_timer.stop()
         self.recovery_timer.stop()
         errors: list[str] = []
@@ -164,6 +169,7 @@ class LifecycleMixin:
         self.preview_timer.stop()
         self.login_timer.stop()
         self.presence_timer.stop()
+        self.lock_timer.stop()
         self.registration_timer.stop()
         self.recovery_timer.stop()
         self.face.close_camera()
@@ -181,6 +187,7 @@ class LifecycleMixin:
                 on_utterance=self.bridge.utterance.emit,
                 can_listen=lambda: (
                     self.state.logged_in
+                    and not self.state.locked
                     and self.state.microphone_enabled
                     and self.state.voice_mode == "automatic"
                     and not self.state.assistant_busy
@@ -190,18 +197,51 @@ class LifecycleMixin:
         self.voice_listener.start()
 
     def _update_camera_preview(self) -> None:
-        if not self.state.camera_enabled:
+        if not self.state.camera_enabled or self.camera_reopening:
             return
         frame = self.face.read_frame()
-        if frame is None:
+        if frame is None or (
+            # A camera that hangs can repeat its last picture; a live one is never the same.
+            self.last_picture is not None and np.array_equal(frame, self.last_picture)
+        ):
+            self._camera_sent_nothing()
             return
+        self.camera_lost_since = None
+        self.last_picture = frame
         self.latest_frame = frame
         pixmap = numpy_to_pixmap(self.face.frame_to_rgb(frame))
-        self.window.login.show_frame(pixmap)
+        (self.window.lock if self.state.locked else self.window.login).show_frame(pixmap)
         if self.registration_dialog is not None and self.registration_dialog.isVisible():
             self.registration_dialog.show_frame(pixmap)
         if self.recovery_dialog is not None and self.recovery_dialog.isVisible():
             self.recovery_dialog.show_frame(pixmap)
+
+    def _camera_sent_nothing(self) -> None:
+        """After the computer slept, or a loose cable, the camera stops sending pictures.
+        The last one is thrown away, so nobody is recognised from an old picture."""
+        now = time.monotonic()
+        if self.camera_lost_since is None:
+            self.camera_lost_since = now
+        if now - self.camera_lost_since < CAMERA_LOST_SECONDS:
+            return
+        self.latest_frame = None
+        for page in (self.window.login, self.window.lock):
+            page.camera.setText("กำลังเปิดกล้อง...")
+        if now >= self.camera_next_try:
+            self.camera_reopening = True
+            asyncio.create_task(self._reopen_camera())
+
+    async def _reopen_camera(self) -> None:
+        try:
+            await asyncio.to_thread(self.face.close_camera)
+            await asyncio.to_thread(self.face.open_camera)
+        except Exception as error:
+            print(f"CAMERA: {error}")
+        finally:
+            self.camera_next_try = time.monotonic() + CAMERA_RETRY_SECONDS
+            self.camera_reopening = False
+        if not self.state.camera_enabled or self.shutdown_started:
+            await asyncio.to_thread(self.face.close_camera)  # switched off meanwhile
 
     def _schedule_login_face_check(self) -> None:
         if (
@@ -263,6 +303,7 @@ class LifecycleMixin:
         if (
             self.presence_check_running
             or not self.state.logged_in
+            or self.state.locked
             or self.state.assistant_busy
             or not self.state.camera_enabled
         ):
@@ -290,7 +331,7 @@ class LifecycleMixin:
             # current user was not found in this check.
             self.presence_missing_count += 1
             if self.presence_missing_count >= 3:
-                self.logout()
+                self.lock()
         except Exception:
             # Camera and recognition errors are not evidence that the user left.
             return

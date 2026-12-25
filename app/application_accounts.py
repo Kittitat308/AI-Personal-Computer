@@ -166,6 +166,8 @@ class AccountMixin:
         return self.state.camera_enabled and self.database.user_has_face_profiles(user_id)
 
     def _show_new_recovery_code(self, user_id: int) -> None:
+        if self.state.locked:
+            return  # locked while the popup before it was open
         RecoveryCodeDialog(self.database.new_recovery_code(user_id), self.window).exec()
 
     def _schedule_recovery_scan(self) -> None:
@@ -297,6 +299,7 @@ class AccountMixin:
                 dialog.show_error(str(error))
                 return
             dialog.accept()
+            self.unlock()  # from the lock page this proved to be the owner
             self._show_notice(
                 "เปลี่ยนรหัสผ่านแล้ว",
                 "รหัสกู้คืนเดิมใช้ไปแล้ว หน้าถัดไปจะแสดงรหัสกู้คืนใหม่"
@@ -469,7 +472,7 @@ class AccountMixin:
         self.logout_in_progress = True
         asyncio.create_task(self._logout_to_login())
 
-    async def _logout_to_login(self, delete_user_id: int | None = None) -> None:
+    async def _logout_to_login(self, delete_user_id: int | None = None, next_user=None) -> None:
         dialog = LoadingDialog(
             "กำลังออกจากระบบ" if delete_user_id is None else "กำลังลบบัญชี",
             "กำลังตรวจสอบอุปกรณ์ก่อนกลับหน้าเข้าสู่ระบบ...",
@@ -494,6 +497,7 @@ class AccountMixin:
             self.preview_timer.stop()
             self.login_timer.stop()
             await asyncio.to_thread(self.face.close_camera)
+            self.lock_timer.stop()
             self.state.logout()
             self.presence_missing_count = 0
             self.latest_frame = None
@@ -518,6 +522,8 @@ class AccountMixin:
             self.logout_in_progress = False
         if errors:
             self.window.login.status.setText("\n".join(errors))
+        if next_user is not None and not self.shutdown_started:
+            self._login(next_user.id, next_user.username, next_user.nickname)
         if deleted:
             # The face login waits until the notice is closed. It opens outside this
             # task, because a popup that waits here would block the others.

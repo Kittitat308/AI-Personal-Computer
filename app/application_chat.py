@@ -82,13 +82,15 @@ class ChatMixin:
                 self._refresh_settings()
 
     def _on_typed_message(self, text: str) -> None:
-        if self.current_operation is not None and not self.current_operation.done():
+        if self.state.locked or (
+            self.current_operation is not None and not self.current_operation.done()
+        ):
             return
         self.current_operation = asyncio.create_task(self.process_message(text))
         self.current_operation.add_done_callback(self._operation_finished)
 
     def _on_utterance(self, audio) -> None:
-        if self.state.assistant_busy or not self.state.logged_in:
+        if self.state.assistant_busy or not self.state.logged_in or self.state.locked:
             return
         self.state.assistant_busy = True
         self.stt_in_progress = True
@@ -124,7 +126,7 @@ class ChatMixin:
 
     def _speak_error(self, key: str) -> None:
         """A ready-made spoken error message (speech/tts/error_sounds.py)."""
-        if self.state.tts_enabled:
+        if self.state.tts_enabled and not self.state.locked:
             self.audio_queue.enqueue_error(key)
 
     async def process_message(
@@ -138,6 +140,7 @@ class ChatMixin:
         self.state.assistant_busy = True
         self.window.chat.set_busy(True, "AI กำลังประมวลผล")
         self.window.chat.add_message(text, "user")
+        screen_off = False
         turn = {"source": source, "text": text, "translation": None, "chat": None, "worker": None}
         try:
             if self.ai_start is not None and not self.ai_start.done():
@@ -158,6 +161,9 @@ class ChatMixin:
                     worker = await self.controller.execute_worker(task)
                     turn["worker"] = worker
                     answer, role = worker["response"], "result"
+                    screen_off = (
+                        task["skill_id"] == "screen_off" and worker.get("status") == "success"
+                    )
             self.window.chat.add_message(answer, role)
             self._offer_report(turn, self._speak(answer))
             if self.state.tts_enabled:
@@ -176,9 +182,11 @@ class ChatMixin:
             if not self.operation_canceling:
                 self.state.assistant_busy = False
                 self.window.chat.set_busy(False)
+            if screen_off:  # whoever turns the screen on again must be the owner
+                self.lock_by_user()
 
     def _speak(self, text: str) -> asyncio.Future | None:
-        if self.state.tts_enabled:
+        if self.state.tts_enabled and not self.state.locked:
             return self.audio_queue.enqueue(text)
         return None
 
@@ -339,6 +347,7 @@ class ChatMixin:
                 "password": self.change_password,
                 "recovery_code": self.new_recovery_code,
                 "delete_account": self.delete_account,
+                "lock": self.lock_by_user,
                 "logout": self.logout,
                 "text_size": self.change_text_size,
             },
@@ -358,7 +367,7 @@ class ChatMixin:
                 pass
 
     def stop_current_operation(self) -> None:
-        if self.operation_canceling:
+        if self.operation_canceling or self.state.locked:
             return
         self.operation_canceling = True
         self.window.chat.set_busy(True, "กำลังหยุดการทำงาน")

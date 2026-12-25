@@ -5,6 +5,7 @@ from app.ui_dialogs import (
     FaceScanDialog,
     FormDialog,
     LoadingDialog,
+    LockPage,
     LoginPage,
     NoticeDialog,
     PopupDialog,
@@ -854,8 +855,10 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.login = LoginPage()
         self.chat = ChatPage()
+        self.lock = LockPage()
         self.stack.addWidget(self.login)
         self.stack.addWidget(self.chat)
+        self.stack.addWidget(self.lock)
 
         self.setCentralWidget(self.stack)
         self._fit_screen()
@@ -895,6 +898,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(min(px(760), screen.width()), min(px(560), screen.height() - px(40)))
         self.login.apply_scale()
         self.chat.apply_scale()
+        self.lock.apply_scale()
 
     def show_login(self) -> None:
         self.stack.setCurrentWidget(self.login)
@@ -902,17 +906,31 @@ class MainWindow(QMainWindow):
     def show_chat(self) -> None:
         self.stack.setCurrentWidget(self.chat)
 
+    def show_lock(self, nickname: str, use_camera: bool, waiting: bool = False) -> None:
+        self.close_popups()  # they may show, or change, what belongs to the owner
+        self.stack.setCurrentWidget(self.lock)
+        self.lock.start(nickname, use_camera, waiting)
+
+    def close_popups(self) -> None:
+        """Cancel every open menu and popup. A loading popup closes with its own work."""
+        while (menu := QApplication.activePopupWidget()) is not None:
+            menu.close()
+        for dialog in reversed(self.findChildren(PopupDialog)):
+            if dialog.isVisible() and not isinstance(dialog, LoadingDialog):
+                dialog.done(0)
+
     def show_profile_menu(self, anchor, callbacks: dict[str, Callable]) -> None:
         menu = QMenu(self)
         for text, key, icon_kind in (
             ("แก้ไขชื่อผู้ใช้", "rename", "user"),
             ("จัดการใบหน้า", "face", "face"),
-            ("เปลี่ยนรหัสผ่าน", "password", "lock"),
+            ("เปลี่ยนรหัสผ่าน", "password", "key"),
             ("สร้างรหัสกู้คืนใหม่", "recovery_code", "restore"),
             ("ลบบัญชี", "delete_account", "trash"),
+            ("ล็อกหน้าจอ", "lock", "lock"),
             ("ออกจากระบบ", "logout", "logout"),
         ):
-            if key == "logout":
+            if key == "lock":
                 sizes = QMenu("ขนาดตัวอักษร", menu)
                 menu.addMenu(sizes)
                 sizes.setIcon(make_menu_icon("text", color("text")))
