@@ -398,10 +398,18 @@ class Database:
 
     def delete_user(self, user_id: int) -> None:
         """The account with its faces, settings and skill choices."""
-        with self._lock, self._connection() as connection:
-            # Overwritten in the file too, so no face or password hash stays behind.
-            connection.execute("PRAGMA secure_delete = ON")
-            connection.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        with self._lock:
+            with self._connection() as connection:
+                # Overwritten in the file too, so no face or password hash stays behind.
+                connection.execute("PRAGMA secure_delete = ON")
+                connection.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            # Older copies of a face can still lie in unused parts of the file (SQLite moves
+            # rows around), so the file is written again with only what is in use.
+            try:
+                with self._connection() as connection:
+                    connection.execute("VACUUM")
+            except sqlite3.Error as error:
+                print(f"DATABASE: {error}")  # such as a full disk; the account is gone
 
     def has_recovery_code(self, user_id: int) -> bool:
         with self._lock, self._connection() as connection:
