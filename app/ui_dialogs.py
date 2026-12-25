@@ -469,12 +469,12 @@ class NoticeDialog(PopupDialog):
         text.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         text.document().setDocumentMargin(0)
         text.setPlainText(message)
+        self.card.addWidget(text)  # inside the popup first, so the theme's text size is measured
         text.ensurePolished()
         text.document().setDefaultFont(text.font())
         text.document().setTextWidth(self.width() - 2 * px(28))
         needed = int(text.document().size().height()) + px(4)
         text.setFixedHeight(min(needed, self.maximumHeight() - px(190)))
-        self.card.addWidget(text)
         self.card.addSpacing(px(22))
         close_button = QPushButton("ตกลง")
         close_button.setObjectName("primary")

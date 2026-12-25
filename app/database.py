@@ -365,10 +365,17 @@ class Database:
             for row in rows
         ]
 
-    def replace_face_profiles(self, user_id: int, embeddings: list[np.ndarray]) -> None:
+    def replace_face_profiles(
+        self, user_id: int, embeddings: list[np.ndarray], take_from: list[int] | None = None
+    ) -> None:
+        """Save the user's face; the accounts in ``take_from`` lose theirs."""
         if not embeddings:
             raise ValueError("ไม่พบข้อมูลใบหน้าสำหรับบันทึก")
         with self._lock, self._connection() as connection:
+            connection.executemany(
+                "DELETE FROM face_profiles WHERE user_id = ?",
+                [(other,) for other in take_from or []],
+            )
             self._replace_embeddings(connection, user_id, embeddings)
 
     def user_has_face_profiles(self, user_id: int) -> bool:

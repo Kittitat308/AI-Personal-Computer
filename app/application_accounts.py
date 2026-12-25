@@ -297,6 +297,12 @@ class AccountMixin:
                 dialog.show_error(str(error))
                 return
             dialog.accept()
+            self._show_notice(
+                "เปลี่ยนรหัสผ่านแล้ว",
+                "รหัสกู้คืนเดิมใช้ไปแล้ว หน้าถัดไปจะแสดงรหัสกู้คืนใหม่"
+                if code_used
+                else "ครั้งต่อไปให้ใช้รหัสผ่านใหม่",
+            )
             if code_used:  # a code works only once
                 self._show_new_recovery_code(user.id)
             if not self.state.logged_in:
@@ -470,6 +476,7 @@ class AccountMixin:
         )
         dialog.show()
         errors: list[str] = []
+        deleted = False
         try:
             if self.current_operation is not None and not self.current_operation.done():
                 self.current_operation.cancel()
@@ -480,6 +487,7 @@ class AccountMixin:
                     left = await asyncio.to_thread(self._delete_user_data, delete_user_id)
                     if left:
                         errors.append(left)
+                    deleted = not left
                 except Exception as error:
                     errors.append(f"ลบบัญชีไม่สำเร็จ: {error}")
             self.preview_timer.stop()
@@ -509,4 +517,15 @@ class AccountMixin:
             self.logout_in_progress = False
         if errors:
             self.window.login.status.setText("\n".join(errors))
+        if deleted:
+            # The face login waits until the notice is closed. It opens outside this
+            # task, because a popup that waits here would block the others.
+            self.account_dialog_open = True
+            QTimer.singleShot(0, self._show_account_deleted)
+
+    def _show_account_deleted(self) -> None:
+        try:
+            self._show_notice("ลบบัญชีแล้ว", "ข้อมูลของบัญชีนี้ถูกลบออกจากเครื่องแล้ว")
+        finally:
+            self.account_dialog_open = False
 

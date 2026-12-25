@@ -203,12 +203,18 @@ class FaceService:
 
     def is_user(self, user_id: int, embedding: np.ndarray) -> bool:
         """Compared with this user's faces only, so someone who looks alike does not matter."""
-        return any(
-            user.id == user_id
-            and stored.shape == embedding.shape
-            and float(np.dot(embedding, stored)) >= self.threshold
+        return any(user.id == user_id for user in self.users_with_face([embedding]))
+
+    def users_with_face(self, embeddings: list[np.ndarray]) -> list[User]:
+        """Every account that one of the faces would be taken for."""
+        found = {
+            user.id: user
             for user, stored in self.database.list_face_profiles()
-        )
+            for embedding in embeddings
+            if stored.shape == embedding.shape
+            and float(np.dot(embedding, stored)) >= self.threshold
+        }
+        return list(found.values())
 
     @staticmethod
     def frame_to_rgb(frame: np.ndarray) -> np.ndarray:

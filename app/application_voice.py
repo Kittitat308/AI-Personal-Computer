@@ -184,6 +184,7 @@ class VoiceDeviceMixin:
             self.state.current_nickname = user.nickname
             self.window.chat.set_nickname(user.nickname)
             dialog.accept()
+            self._show_notice("บันทึกข้อมูลแล้ว", f"ชื่อผู้ใช้ {user.username} ชื่อเล่น {user.nickname}")
 
         dialog.submitted.connect(submit)
         dialog.exec()
@@ -211,6 +212,7 @@ class VoiceDeviceMixin:
                 dialog.show_error(str(error))
                 return
             dialog.accept()
+            self._show_notice("เปลี่ยนรหัสผ่านแล้ว", "ครั้งต่อไปให้ใช้รหัสผ่านใหม่")
 
         dialog.submitted.connect(submit)
 
@@ -233,15 +235,31 @@ class VoiceDeviceMixin:
         self.registration_dialog = dialog
 
         def save():
+            user_id = self.state.current_user_id
+            embeddings = list(self.registration_embeddings)
+            # One face belongs to one account, or the login page could not know which to open.
+            others = [user for user in self.face.users_with_face(embeddings) if user.id != user_id]
+            if others:
+                names = ", ".join(user.username for user in others)
+                if not ConfirmDialog(
+                    f"ใบหน้านี้ใช้กับบัญชี {names} อยู่",
+                    f"ถ้าย้ายมาบัญชีนี้ {names} จะต้องเข้าด้วยรหัสผ่านแทน",
+                    "ย้ายมาบัญชีนี้",
+                    self.window,
+                ).exec():
+                    return
             try:
                 self.database.replace_face_profiles(
-                    self.state.current_user_id,
-                    list(self.registration_embeddings),
+                    user_id, embeddings, [user.id for user in others]
                 )
             except ValueError as error:
                 self._show_error(str(error))
                 return
             dialog.accept()
+            self._show_notice(
+                "ย้ายใบหน้าแล้ว" if others else "บันทึกใบหน้าแล้ว",
+                "ครั้งต่อไปมองกล้องเพื่อเข้าบัญชีนี้ได้เลย",
+            )
 
         dialog.next_requested.connect(save)
 
