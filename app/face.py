@@ -201,6 +201,15 @@ class FaceService:
                 best_user = user
         return best_user if best_score >= self.threshold else None
 
+    def is_user(self, user_id: int, embedding: np.ndarray) -> bool:
+        """Compared with this user's faces only, so someone who looks alike does not matter."""
+        return any(
+            user.id == user_id
+            and stored.shape == embedding.shape
+            and float(np.dot(embedding, stored)) >= self.threshold
+            for user, stored in self.database.list_face_profiles()
+        )
+
     @staticmethod
     def frame_to_rgb(frame: np.ndarray) -> np.ndarray:
         return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)

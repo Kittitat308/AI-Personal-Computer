@@ -275,11 +275,15 @@ class LifecycleMixin:
         try:
             if frame is None:
                 return
+            user_id = self.state.current_user_id
+            if not self.database.user_has_face_profiles(user_id):
+                # Without a saved face nobody can be told from the owner.
+                self.presence_missing_count = 0
+                return
             result = await asyncio.to_thread(self.face.extract_largest, frame)
-            user = None
-            if result.detected:
-                user = await asyncio.to_thread(self.face.recognize, result.embedding)
-            if user is not None and user.id == self.state.current_user_id:
+            if result.detected and await asyncio.to_thread(
+                self.face.is_user, user_id, result.embedding
+            ):
                 self.presence_missing_count = 0
                 return
             # No face, or a face that is not the signed-in user, both mean the
