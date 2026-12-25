@@ -389,6 +389,13 @@ class Database:
             return None
         return User(int(row["id"]), str(row["username"]), str(row["nickname"]))
 
+    def delete_user(self, user_id: int) -> None:
+        """The account with its faces, settings and skill choices."""
+        with self._lock, self._connection() as connection:
+            # Overwritten in the file too, so no face or password hash stays behind.
+            connection.execute("PRAGMA secure_delete = ON")
+            connection.execute("DELETE FROM users WHERE id = ?", (user_id,))
+
     def has_recovery_code(self, user_id: int) -> bool:
         with self._lock, self._connection() as connection:
             row = connection.execute(

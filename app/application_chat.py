@@ -311,6 +311,8 @@ class ChatMixin:
         except Exception as error:
             print(f"SKILL BUILDER ERROR: {error}")
             result = {"status": "failed", "message": "ตรวจรายงานไม่สำเร็จครับ", "error": str(error)}
+        if self.database.get_user(user_id) is None:
+            return  # the account was deleted meanwhile
         # A skill Claude made for this user is on for them only; others turn it on themselves.
         for skill_id in result.get("created", []):
             await asyncio.to_thread(self.database.set_skill_enabled, user_id, skill_id, True)
@@ -336,6 +338,7 @@ class ChatMixin:
                 "face": self.manage_face,
                 "password": self.change_password,
                 "recovery_code": self.new_recovery_code,
+                "delete_account": self.delete_account,
                 "logout": self.logout,
                 "text_size": self.change_text_size,
             },

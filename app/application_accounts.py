@@ -92,16 +92,52 @@ class AccountMixin:
             QTimer.singleShot(0, lambda: self._open_reset_password_form(found, code_used=True))
 
     def new_recovery_code(self) -> None:
-        """From the user menu. The password or a face scan shows that it is really the
-        owner, not someone at a computer left signed in."""
+        self._confirm_owner(
+            "สร้างรหัสกู้คืนใหม่",
+            "สร้างรหัส",
+            lambda user: self._show_new_recovery_code(user.id),
+        )
+
+    def delete_account(self) -> None:
+        self._confirm_owner("ลบบัญชี", "ถัดไป", self._delete_account_confirmed)
+
+    def _delete_account_confirmed(self, user) -> None:
+        dialog = ConfirmDialog(
+            f"ลบบัญชี {user.nickname} ถาวรไหม",
+            "ใบหน้า รหัสกู้คืน การตั้งค่า รายงาน และการเข้าสู่ระบบเว็บไซต์ของบัญชีนี้"
+            "จะถูกลบทั้งหมด และเอาคืนไม่ได้",
+            "ลบบัญชี",
+            self.window,
+            danger=True,
+        )
+        if dialog.exec() and not self.logout_in_progress and self.state.current_user_id == user.id:
+            self.logout_in_progress = True
+            asyncio.create_task(self._logout_to_login(delete_user_id=user.id))
+
+    def _delete_user_data(self, user_id: int) -> str:
+        """Remove the account and its folder; an error text when files are left."""
+        self.database.delete_user(user_id)
+        directory = self.project_root / "data" / "users" / str(user_id)
+        for _ in range(20):  # the browser may hold its files a moment after closing
+            shutil.rmtree(directory, ignore_errors=True)
+            if not directory.exists():
+                return ""
+            time.sleep(0.25)
+        print(f"DELETE ACCOUNT: files left in {directory}")
+        return "ลบบัญชีแล้ว แต่ลบไฟล์บางส่วนไม่สำเร็จ"
+
+    def _confirm_owner(self, title: str, submit_text: str, confirmed) -> None:
+        """Call ``confirmed(user)`` after the password or a face scan shows that it is
+        really the owner, not someone at a computer left signed in."""
         user_id = self.state.current_user_id
         dialog = FormDialog(
-            "สร้างรหัสกู้คืนใหม่",
+            title,
             [("รหัสผ่านปัจจุบัน", True)],
             self.window,
-            submit_text="สร้างรหัส",
+            submit_text=submit_text,
             secondary_text="ใช้ใบหน้าแทน" if self._can_scan_face(user_id) else None,
         )
+        owner = None
         use_face = False
 
         def switch_to_face() -> None:
@@ -112,17 +148,19 @@ class AccountMixin:
         dialog.secondary_requested.connect(switch_to_face)
 
         def submit(values: list[str]) -> None:
-            if self.database.authenticate(self.state.current_username, values[0]) is None:
+            nonlocal owner
+            owner = self.database.authenticate(self.state.current_username, values[0])
+            if owner is None:
                 dialog.show_error("รหัสผ่านปัจจุบันไม่ถูกต้อง")
                 return
             dialog.accept()
-            self._show_new_recovery_code(user_id)
 
         dialog.submitted.connect(submit)
         dialog.exec()
         if use_face:
-            QTimer.singleShot(0, lambda: self._open_chat_face_recovery(
-                user_id, lambda user: self._show_new_recovery_code(user.id)))
+            QTimer.singleShot(0, lambda: self._open_chat_face_recovery(user_id, confirmed))
+        elif owner is not None:
+            confirmed(owner)
 
     def _can_scan_face(self, user_id: int) -> bool:
         return self.state.camera_enabled and self.database.user_has_face_profiles(user_id)
@@ -424,9 +462,9 @@ class AccountMixin:
         self.logout_in_progress = True
         asyncio.create_task(self._logout_to_login())
 
-    async def _logout_to_login(self) -> None:
+    async def _logout_to_login(self, delete_user_id: int | None = None) -> None:
         dialog = LoadingDialog(
-            "กำลังออกจากระบบ",
+            "กำลังออกจากระบบ" if delete_user_id is None else "กำลังลบบัญชี",
             "กำลังตรวจสอบอุปกรณ์ก่อนกลับหน้าเข้าสู่ระบบ...",
             self.window,
         )
@@ -436,6 +474,14 @@ class AccountMixin:
             if self.current_operation is not None and not self.current_operation.done():
                 self.current_operation.cancel()
             await self._leave_chat_session()
+            if delete_user_id is not None:
+                # Only now: the skills and the browser no longer use the folder.
+                try:
+                    left = await asyncio.to_thread(self._delete_user_data, delete_user_id)
+                    if left:
+                        errors.append(left)
+                except Exception as error:
+                    errors.append(f"ลบบัญชีไม่สำเร็จ: {error}")
             self.preview_timer.stop()
             self.login_timer.stop()
             await asyncio.to_thread(self.face.close_camera)

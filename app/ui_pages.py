@@ -909,6 +909,7 @@ class MainWindow(QMainWindow):
             ("จัดการใบหน้า", "face", "face"),
             ("เปลี่ยนรหัสผ่าน", "password", "lock"),
             ("สร้างรหัสกู้คืนใหม่", "recovery_code", "restore"),
+            ("ลบบัญชี", "delete_account", "trash"),
             ("ออกจากระบบ", "logout", "logout"),
         ):
             if key == "logout":
@@ -926,7 +927,7 @@ class MainWindow(QMainWindow):
             action.setIcon(
                 make_menu_icon(
                     icon_kind,
-                    color("danger" if key == "logout" else "text"),
+                    color("danger" if key in ("logout", "delete_account") else "text"),
                 )
             )
             action.triggered.connect(callbacks[key])

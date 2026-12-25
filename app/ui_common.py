@@ -149,6 +149,12 @@ def make_icon(kind: str, size: int = 28, color: str = "#ededed") -> QIcon:
         painter.drawLine(QPointF(11 * scale, 14 * scale), QPointF(26 * scale, 14 * scale))
         painter.drawLine(QPointF(21 * scale, 9 * scale), QPointF(26 * scale, 14 * scale))
         painter.drawLine(QPointF(21 * scale, 19 * scale), QPointF(26 * scale, 14 * scale))
+    elif kind == "trash":
+        painter.drawLine(QPointF(4 * scale, 7 * scale), QPointF(24 * scale, 7 * scale))
+        painter.drawLine(QPointF(11 * scale, 3 * scale), QPointF(17 * scale, 3 * scale))
+        painter.drawRoundedRect(QRectF(7 * scale, 7 * scale, 14 * scale, 18 * scale), 2, 2)
+        painter.drawLine(QPointF(12 * scale, 12 * scale), QPointF(12 * scale, 20 * scale))
+        painter.drawLine(QPointF(16 * scale, 12 * scale), QPointF(16 * scale, 20 * scale))
     elif kind == "close":
         painter.drawLine(QPointF(6 * scale, 6 * scale), QPointF(22 * scale, 22 * scale))
         painter.drawLine(QPointF(22 * scale, 6 * scale), QPointF(6 * scale, 22 * scale))

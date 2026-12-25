@@ -486,7 +486,9 @@ class NoticeDialog(PopupDialog):
 class ConfirmDialog(PopupDialog):
     """Accepted only when the user presses the confirm button."""
 
-    def __init__(self, title: str, message: str, confirm_text: str, parent=None):
+    def __init__(
+        self, title: str, message: str, confirm_text: str, parent=None, danger: bool = False
+    ):
         super().__init__(parent)
         self.add_heading(title)
         self.card.addWidget(self.muted_label(message))
@@ -495,7 +497,7 @@ class ConfirmDialog(PopupDialog):
         cancel = QPushButton("ยกเลิก")
         cancel.setDefault(True)
         confirm = QPushButton(confirm_text)
-        confirm.setObjectName("primary")
+        confirm.setObjectName("danger" if danger else "primary")
         confirm.setAutoDefault(False)
         cancel.clicked.connect(self.reject)
         confirm.clicked.connect(self.accept)
