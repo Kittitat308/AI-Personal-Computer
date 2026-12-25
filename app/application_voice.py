@@ -184,7 +184,11 @@ class VoiceDeviceMixin:
             self.state.current_nickname = user.nickname
             self.window.chat.set_nickname(user.nickname)
             dialog.accept()
-            self._show_notice("บันทึกข้อมูลแล้ว", f"ชื่อผู้ใช้ {user.username} ชื่อเล่น {user.nickname}")
+            self._show_notice(
+                "บันทึกข้อมูลแล้ว",
+                f"ชื่อผู้ใช้ {user.username} ชื่อเล่น {user.nickname}",
+                close_after=5,
+            )
 
         dialog.submitted.connect(submit)
         dialog.exec()
@@ -212,7 +216,7 @@ class VoiceDeviceMixin:
                 dialog.show_error(str(error))
                 return
             dialog.accept()
-            self._show_notice("เปลี่ยนรหัสผ่านแล้ว", "ครั้งต่อไปให้ใช้รหัสผ่านใหม่")
+            self._show_notice("เปลี่ยนรหัสผ่านแล้ว", "ครั้งต่อไปให้ใช้รหัสผ่านใหม่", close_after=5)
 
         dialog.submitted.connect(submit)
 
@@ -259,6 +263,7 @@ class VoiceDeviceMixin:
             self._show_notice(
                 "ย้ายใบหน้าแล้ว" if others else "บันทึกใบหน้าแล้ว",
                 "ครั้งต่อไปมองกล้องเพื่อเข้าบัญชีนี้ได้เลย",
+                close_after=5,
             )
 
         dialog.next_requested.connect(save)
@@ -411,6 +416,8 @@ class VoiceDeviceMixin:
             return
         self._show_error(message)
 
-    def _show_notice(self, title: str, message: str, error: bool = False) -> None:
-        dialog = NoticeDialog(title, message, self.window, error=error)
+    def _show_notice(
+        self, title: str, message: str, error: bool = False, close_after: int = 0
+    ) -> None:
+        dialog = NoticeDialog(title, message, self.window, error=error, close_after=close_after)
         dialog.exec()

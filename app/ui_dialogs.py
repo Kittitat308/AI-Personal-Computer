@@ -456,7 +456,11 @@ class RecoveryCodeDialog(PopupDialog):
 
 
 class NoticeDialog(PopupDialog):
-    def __init__(self, title: str, message: str, parent=None, error: bool = False):
+    """``close_after`` seconds it closes by itself; 0 waits for the user."""
+
+    def __init__(
+        self, title: str, message: str, parent=None, error: bool = False, close_after: int = 0
+    ):
         super().__init__(parent)
         heading = self.add_heading(title)
         if error:
@@ -481,6 +485,21 @@ class NoticeDialog(PopupDialog):
         close_button.setMinimumWidth(px(104))
         close_button.clicked.connect(self.accept)
         self.card.addWidget(close_button, alignment=Qt.AlignRight)
+        if close_after:
+            self._close_button = close_button
+            self._seconds_left = close_after
+            close_button.setText(f"ตกลง ({close_after})")
+            self._countdown = QTimer(self)
+            self._countdown.timeout.connect(self._count_down)
+            self.finished.connect(self._countdown.stop)
+            self._countdown.start(1000)
+
+    def _count_down(self) -> None:
+        self._seconds_left -= 1
+        if self._seconds_left <= 0:
+            self.accept()
+        else:
+            self._close_button.setText(f"ตกลง ({self._seconds_left})")
 
 
 class ConfirmDialog(PopupDialog):

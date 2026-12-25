@@ -302,6 +302,7 @@ class AccountMixin:
                 "รหัสกู้คืนเดิมใช้ไปแล้ว หน้าถัดไปจะแสดงรหัสกู้คืนใหม่"
                 if code_used
                 else "ครั้งต่อไปให้ใช้รหัสผ่านใหม่",
+                close_after=0 if code_used else 5,
             )
             if code_used:  # a code works only once
                 self._show_new_recovery_code(user.id)
@@ -525,7 +526,9 @@ class AccountMixin:
 
     def _show_account_deleted(self) -> None:
         try:
-            self._show_notice("ลบบัญชีแล้ว", "ข้อมูลของบัญชีนี้ถูกลบออกจากเครื่องแล้ว")
+            self._show_notice(
+                "ลบบัญชีแล้ว", "ข้อมูลของบัญชีนี้ถูกลบออกจากเครื่องแล้ว", close_after=5
+            )
         finally:
             self.account_dialog_open = False
 
