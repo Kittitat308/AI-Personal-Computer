@@ -34,8 +34,8 @@ from core.skill_registry import (
 )
 
 
-CLAUDE_MODEL = "claude-opus-5-5"
-CLAUDE_EFFORT = "medium"
+CLAUDE_MODEL = "claude-opus-5-6"
+CLAUDE_EFFORT = "low"
 # Rounds in which Claude fixes what the checks found, after its first run.
 FIX_ROUNDS = 2
 CLAUDE_TIMEOUT_SECONDS = 20 * 60
