@@ -235,8 +235,6 @@ class FormDialog(PopupDialog):
             return None
         if "ชื่อผู้ใช้" in text:
             wanted = "ชื่อผู้ใช้"
-        elif "ชื่อเล่น" in text:
-            wanted = "ชื่อเล่น"
         elif "รหัสผ่านปัจจุบัน" in text:
             wanted = "รหัสผ่านปัจจุบัน"
         elif "ไม่ตรงกัน" in text:
@@ -411,8 +409,8 @@ class LockPage(QWidget):
             "ขยับเมาส์แล้วมองกล้องเพื่อใช้งานต่อ" if waiting else "มองกล้องเพื่อใช้งานต่อ"
         )
 
-    def start(self, nickname: str, use_camera: bool, waiting: bool = False) -> None:
-        self.name.setText(nickname)
+    def start(self, username: str, use_camera: bool, waiting: bool = False) -> None:
+        self.name.setText(username)
         self.camera.setVisible(use_camera)
         if use_camera:
             self.show_camera_hint(waiting)
@@ -423,10 +421,10 @@ class LockPage(QWidget):
         self.offer_user("")
         self.password.setFocus()
 
-    def offer_user(self, nickname: str) -> None:
+    def offer_user(self, username: str) -> None:
         """A button for someone else with an account in front of the camera."""
-        self.other_button.setText(f"เข้าใช้เป็น {nickname}")
-        self.other_button.setVisible(bool(nickname))
+        self.other_button.setText(f"เข้าใช้เป็น {username}")
+        self.other_button.setVisible(bool(username))
 
     def show_error(self, message: str) -> None:
         self.error.setText(message)

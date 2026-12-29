@@ -351,9 +351,9 @@ class FaceCameraPreview(CameraView):
 class ProfileButton(QAbstractButton):
     """The user's initial and name; only the initial when the sidebar is folded."""
 
-    def __init__(self, nickname: str = "ผู้ใช้", parent=None):
+    def __init__(self, username: str = "ผู้ใช้", parent=None):
         super().__init__(parent)
-        self.nickname = nickname
+        self.username = username
         self.collapsed = False
         self.setCursor(Qt.PointingHandCursor)
         self.apply_scale()
@@ -364,17 +364,15 @@ class ProfileButton(QAbstractButton):
 
     def set_collapsed(self, collapsed: bool) -> None:
         self.collapsed = collapsed
-        self.setToolTip(self.nickname if collapsed else "")
+        self.setToolTip(self.username if collapsed else "")
         self.update()
 
-    def set_nickname(self, nickname: str) -> None:
-        self.nickname = nickname or "ผู้ใช้"
+    def set_username(self, username: str) -> None:
+        self.username = username or "ผู้ใช้"
         self.set_collapsed(self.collapsed)
 
     def _initial(self) -> str:
-        # A Thai name can start with a vowel written before its consonant (เ แ โ ใ ไ).
-        letters = self.nickname.lstrip("เแโใไ ") or self.nickname
-        return letters[:1].upper()
+        return self.username[:1].upper()
 
     def paintEvent(self, event) -> None:
         del event
@@ -395,7 +393,7 @@ class ProfileButton(QAbstractButton):
         if self.collapsed:
             return
         text = QRectF(avatar.right() + px(10), 0, self.width() - avatar.right() - px(40), self.height())
-        name = QFontMetrics(self.font()).elidedText(self.nickname, Qt.ElideRight, int(text.width()))
+        name = QFontMetrics(self.font()).elidedText(self.username, Qt.ElideRight, int(text.width()))
         painter.drawText(text, Qt.AlignVCenter | Qt.AlignLeft, name)
         x, y, arm = self.width() - px(16), self.height() / 2, px(4)
         painter.setPen(QPen(QColor(color("muted")), px(2), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))

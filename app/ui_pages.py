@@ -585,8 +585,8 @@ class ChatPage(QWidget):
         )
         self._show_mic_icon()
 
-    def set_nickname(self, nickname: str) -> None:
-        self.profile_button.set_nickname(nickname)
+    def set_username(self, username: str) -> None:
+        self.profile_button.set_username(username)
 
     def clear_messages(self, keep_input: bool = False) -> None:
         if not keep_input:
@@ -633,7 +633,13 @@ class SkillsDialog(PopupDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent, 960)
-        self.setFixedHeight(min(px(640), self.maximumHeight()))
+        # Inside the app's window, also when the user made that smaller, but never too
+        # small to read. PopupDialog already keeps it on the screen.
+        window = parent.window().size() if parent is not None else self.maximumSize()
+        self.setFixedWidth(min(self.width(), max(window.width() - px(48), px(640))))
+        self.setFixedHeight(
+            min(px(640), self.maximumHeight(), max(window.height() - px(48), px(420)))
+        )
         self._data: dict[str, list[dict]] = {key: [] for key, *_ in self.SECTIONS}
         self._section = 0
         self.card.setContentsMargins(0, 0, 0, 0)
@@ -894,22 +900,16 @@ class UsersDialog(PopupDialog):
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, px(12), 0, px(12))
         layout.setSpacing(px(16))
-        text = QVBoxLayout()
-        text.setSpacing(px(2))
-        nickname = QLabel(user.nickname)
-        nickname.setObjectName("skillName")
-        username = QLabel(user.username)
-        username.setObjectName("skillDescription")
-        text.addWidget(nickname)
-        text.addWidget(username)
-        layout.addLayout(text, 1)
+        name = QLabel(user.username)
+        name.setObjectName("skillName")
+        layout.addWidget(name, 1)
         if admin:
             label = QLabel("ผู้ดูแล (คุณ)")
             label.setObjectName("skillStatus")
             layout.addWidget(label, alignment=Qt.AlignVCenter)
         else:
             delete = SkillsDialog._row_button("ลบ", "trash", color("danger"))
-            delete.setToolTip(f"ลบบัญชี {user.nickname}")
+            delete.setToolTip(f"ลบบัญชี {user.username}")
             delete.clicked.connect(lambda _c=False: self.delete_requested.emit(user.id))
             layout.addWidget(delete, alignment=Qt.AlignVCenter)
         return row
@@ -979,10 +979,10 @@ class MainWindow(QMainWindow):
     def show_chat(self) -> None:
         self.stack.setCurrentWidget(self.chat)
 
-    def show_lock(self, nickname: str, use_camera: bool, waiting: bool = False) -> None:
+    def show_lock(self, username: str, use_camera: bool, waiting: bool = False) -> None:
         self.close_popups()  # they may show, or change, what belongs to the owner
         self.stack.setCurrentWidget(self.lock)
-        self.lock.start(nickname, use_camera, waiting)
+        self.lock.start(username, use_camera, waiting)
 
     def close_popups(self) -> None:
         """Cancel every open menu and popup. A loading popup closes with its own work."""

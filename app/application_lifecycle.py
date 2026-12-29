@@ -289,7 +289,7 @@ class LifecycleMixin:
             self.login_face_count = 0
             user = await asyncio.to_thread(self.face.recognize, result.embedding)
             if user is not None:
-                self._login(user.id, user.username, user.nickname)
+                self._login(user.id, user.username)
             else:
                 self.window.login.status.setText("ไม่พบบัญชีสำหรับใบหน้านี้")
                 self.open_registration_with_face(result.embedding)

@@ -21,7 +21,7 @@ class AccountMixin:
                 dialog.show_error("ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง")
                 return
             dialog.accept()
-            self._login(user.id, user.username, user.nickname)
+            self._login(user.id, user.username)
 
         dialog.submitted.connect(submit)
 
@@ -117,7 +117,7 @@ class AccountMixin:
         dialog.exec()
         if chosen is not None:
             self._confirm_owner(
-                f"ลบบัญชี {chosen.nickname}",
+                f"ลบบัญชี {chosen.username}",
                 "ถัดไป",
                 lambda admin: self._delete_other_confirmed(admin.id, chosen),
             )
@@ -127,7 +127,7 @@ class AccountMixin:
             self._show_error("Claude กำลังแก้ Skill อยู่ กรุณาลบบัญชีหลังจากแก้เสร็จ")
             return
         dialog = ConfirmDialog(
-            f"ลบบัญชี {user.nickname} ถาวรไหม",
+            f"ลบบัญชี {user.username} ถาวรไหม",
             f"ใบหน้า Skill การตั้งค่า และข้อมูลทั้งหมดของ {user.username} "
             "จะถูกลบ และเอาคืนไม่ได้",
             "ลบบัญชี",
@@ -148,7 +148,7 @@ class AccountMixin:
         return self.skill_builder_task is not None and not self.skill_builder_task.done()
 
     async def _delete_other_user(self, user) -> None:
-        dialog = LoadingDialog("กำลังลบบัญชี", f"กำลังลบข้อมูลของ {user.nickname}...", self.window)
+        dialog = LoadingDialog("กำลังลบบัญชี", f"กำลังลบข้อมูลของ {user.username}...", self.window)
         dialog.show()
         try:
             error = await asyncio.to_thread(self._delete_user_data, user.id)
@@ -162,7 +162,7 @@ class AccountMixin:
                 self._show_error(error)
             else:
                 self._show_notice(
-                    "ลบบัญชีแล้ว", f"ข้อมูลของ {user.nickname} ถูกลบออกจากเครื่องแล้ว", close_after=5
+                    "ลบบัญชีแล้ว", f"ข้อมูลของ {user.username} ถูกลบออกจากเครื่องแล้ว", close_after=5
                 )
 
         # Outside this task, because a popup that waits here would block the others.
@@ -171,12 +171,12 @@ class AccountMixin:
     def _delete_account_confirmed(self, user) -> None:
         others = [other for other in self.database.list_users() if other.id != user.id]
         next_admin = (
-            f"\n\n{others[0].nickname} จะเป็นผู้ดูแลเครื่องแทน"
+            f"\n\n{others[0].username} จะเป็นผู้ดูแลเครื่องแทน"
             if others and self.database.is_admin(user.id)
             else ""
         )
         dialog = ConfirmDialog(
-            f"ลบบัญชี {user.nickname} ถาวรไหม",
+            f"ลบบัญชี {user.username} ถาวรไหม",
             "ใบหน้า รหัสกู้คืน การตั้งค่า รายงาน และการเข้าสู่ระบบเว็บไซต์ของบัญชีนี้"
             "จะถูกลบทั้งหมด และเอาคืนไม่ได้" + next_admin,
             "ลบบัญชี",
@@ -357,7 +357,7 @@ class AccountMixin:
         camera_was_enabled = self._suspend_camera_for_account_dialog()
         self.account_dialog_open = True
         dialog = FormDialog(
-            f"ตั้งรหัสผ่านใหม่สำหรับ {user.nickname}",
+            f"ตั้งรหัสผ่านใหม่สำหรับ {user.username}",
             [("รหัสผ่านใหม่", True), ("ยืนยันรหัสผ่านใหม่", True)],
             self.window,
         )
@@ -451,7 +451,6 @@ class AccountMixin:
             "สมัครบัญชีด้วยใบหน้า" if includes_face else "สมัครบัญชี",
             [
                 ("ชื่อผู้ใช้ (อังกฤษตัวเล็กและตัวเลข)", False, True, "ชื่อผู้ใช้"),
-                ("ชื่อเล่น", False, True, "ชื่อเล่น"),
                 ("รหัสผ่าน", True, True, "รหัสผ่าน"),
                 ("ยืนยันรหัสผ่าน", True, True, "ยืนยันรหัสผ่าน"),
             ],
@@ -459,18 +458,17 @@ class AccountMixin:
         )
 
         def submit(values: list[str]) -> None:
-            validation = self.database.validate_new_user(*values[:3])
+            validation = self.database.validate_new_user(*values[:2])
             field_indexes = {
                 "username": 0,
-                "nickname": 1,
-                "password": 2,
+                "password": 1,
             }
             field_errors = {
                 field_indexes[name]: message
                 for name, message in validation.items()
             }
-            if values[2] != values[3]:
-                field_errors[3] = "รหัสผ่านไม่ตรงกัน"
+            if values[1] != values[2]:
+                field_errors[2] = "รหัสผ่านไม่ตรงกัน"
             if field_errors:
                 dialog.show_errors(field_errors)
                 return
@@ -478,7 +476,6 @@ class AccountMixin:
                 user = self.database.create_user(
                     values[0],
                     values[1],
-                    values[2],
                     embeddings,
                 )
             except ValueError as error:
@@ -486,7 +483,7 @@ class AccountMixin:
                 return
             dialog.accept()
             self._show_new_recovery_code(user.id)
-            self._login(user.id, user.username, user.nickname)
+            self._login(user.id, user.username)
 
         dialog.submitted.connect(submit)
         try:
@@ -528,13 +525,13 @@ class AccountMixin:
         finally:
             self._refresh_settings()
 
-    def _login(self, user_id: int, username: str, nickname: str) -> None:
-        self.state.login(user_id, username, nickname)
+    def _login(self, user_id: int, username: str) -> None:
+        self.state.login(user_id, username)
         self.state.voice_mode = "normal"
         self.login_face_count = 0
         self.presence_missing_count = 0
         self.window.chat.clear_messages()
-        self.window.chat.set_nickname(nickname)
+        self.window.chat.set_username(username)
         self.window.chat.set_voice_mode("normal")
         self.window.show_chat()
         asyncio.create_task(self._enter_chat_session())
@@ -575,7 +572,7 @@ class AccountMixin:
             self.presence_missing_count = 0
             self.latest_frame = None
             self.window.chat.clear_messages()
-            self.window.chat.set_nickname("")
+            self.window.chat.set_username("")
             self.window.set_text_size(0)
             errors.extend(await self._prepare_login_services())
             self._refresh_settings()
@@ -596,7 +593,7 @@ class AccountMixin:
         if errors:
             self.window.login.status.setText("\n".join(errors))
         if next_user is not None and not self.shutdown_started:
-            self._login(next_user.id, next_user.username, next_user.nickname)
+            self._login(next_user.id, next_user.username)
         if deleted:
             # The face login waits until the notice is closed. It opens outside this
             # task, because a popup that waits here would block the others.

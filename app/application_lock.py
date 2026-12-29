@@ -36,7 +36,7 @@ class LockMixin:
         use_camera = self._can_scan_face(self.state.current_user_id)
         self.lock_wait_for_owner = on_purpose and use_camera
         self.lock_face_seen = self.locked_since
-        self.window.show_lock(self.state.current_nickname, use_camera, self.lock_wait_for_owner)
+        self.window.show_lock(self.state.current_username, use_camera, self.lock_wait_for_owner)
         self.lock_timer.start()
         asyncio.create_task(self._close_microphone_for_lock())
 
@@ -160,7 +160,7 @@ class LockMixin:
             if other is not None:
                 self.lock_other_user = other
                 self.lock_other_seen = time.monotonic()
-                self.window.lock.offer_user(other.nickname)
+                self.window.lock.offer_user(other.username)
         except Exception as error:
             print(f"LOCK FACE CHECK: {error}")  # the password still unlocks
         finally:
@@ -171,7 +171,7 @@ class LockMixin:
 
     def _switch_to_other_user(self) -> None:
         if self.lock_other_user is not None:
-            self._leave_owner(f"เข้าใช้เป็น {self.lock_other_user.nickname}", self.lock_other_user)
+            self._leave_owner(f"เข้าใช้เป็น {self.lock_other_user.username}", self.lock_other_user)
 
     def _leave_owner(self, title: str, next_user) -> None:
         """Sign the owner out after a warning; ``next_user`` was just recognised."""
@@ -180,7 +180,7 @@ class LockMixin:
         seen = self.lock_other_seen
         dialog = ConfirmDialog(
             f"{title}ไหม",
-            f"{self.state.current_nickname} จะถูกออกจากระบบ "
+            f"{self.state.current_username} จะถูกออกจากระบบ "
             "บทสนทนาและงานที่เปิดค้างไว้จะหายไป",
             title,
             self.window,

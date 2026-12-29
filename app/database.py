@@ -16,7 +16,6 @@ from argon2.exceptions import VerifyMismatchError
 class User:
     id: int
     username: str
-    nickname: str
 
 
 @dataclass(frozen=True)
@@ -31,11 +30,6 @@ class DeviceSettings:
 
 USERNAME_PATTERN = re.compile(r"^[a-z][a-z0-9]{0,31}$")
 USERNAME_START_PATTERN = re.compile(r"^[a-z]")
-NICKNAME_PATTERN = re.compile(
-    r"^(?:[A-Za-z]+(?: [A-Za-z]+)*|"
-    r"[\u0E01-\u0E2E\u0E30-\u0E3A\u0E40-\u0E4E]+"
-    r"(?: [\u0E01-\u0E2E\u0E30-\u0E3A\u0E40-\u0E4E]+)*)$"
-)
 PASSWORD_PATTERN = re.compile(r"^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9]{8,}$")
 # No I, L, O, 0 or 1: they look alike when the user writes the code down.
 RECOVERY_CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -83,7 +77,6 @@ class Database:
                             AND username GLOB '[a-z]*'
                             AND username NOT GLOB '*[^a-z0-9]*'
                         ),
-                    nickname TEXT NOT NULL,
                     password_hash TEXT NOT NULL,
                     recovery_code_hash TEXT,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -106,19 +99,12 @@ class Database:
                 str(row["name"])
                 for row in connection.execute("PRAGMA table_info(users)").fetchall()
             }
-            if "nickname" not in columns:
-                connection.execute(
-                    "ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''"
-                )
             if "recovery_code_hash" not in columns:
                 connection.execute("ALTER TABLE users ADD COLUMN recovery_code_hash TEXT")
-            # From when a lost password was recovered by e-mail.
-            for column in ("recovery_gmail", "recovery_gmail_verified"):
+            # From when a lost password was recovered by e-mail, and users had a second name.
+            for column in ("recovery_gmail", "recovery_gmail_verified", "nickname"):
                 if column in columns:
                     connection.execute(f"ALTER TABLE users DROP COLUMN {column}")
-            connection.execute(
-                "UPDATE users SET nickname = username WHERE TRIM(nickname) = ''"
-            )
             self._enforce_linux_username_rules(connection)
             connection.executescript(
                 """
@@ -229,13 +215,11 @@ class Database:
     def create_user(
         self,
         username: str,
-        nickname: str,
         password: str,
         embeddings: list[np.ndarray] | None = None,
     ) -> User:
         username = username.strip()
-        nickname = nickname.strip()
-        validation_errors = self.validate_new_user(username, nickname, password)
+        validation_errors = self.validate_new_user(username, password)
         if validation_errors:
             raise ValueError(next(iter(validation_errors.values())))
 
@@ -243,8 +227,8 @@ class Database:
         with self._lock, self._connection() as connection:
             try:
                 cursor = connection.execute(
-                    "INSERT INTO users(username, nickname, password_hash) VALUES (?, ?, ?)",
-                    (username, nickname, password_hash),
+                    "INSERT INTO users(username, password_hash) VALUES (?, ?)",
+                    (username, password_hash),
                 )
             except sqlite3.IntegrityError as error:
                 raise ValueError("ชื่อผู้ใช้นี้มีอยู่แล้ว") from error
@@ -255,7 +239,7 @@ class Database:
                 (user_id,),
             )
             self._replace_embeddings(connection, user_id, embeddings or [])
-            return User(user_id, username, nickname)
+            return User(user_id, username)
 
     def get_device_settings(self, user_id: int) -> DeviceSettings:
         with self._lock, self._connection() as connection:
@@ -326,7 +310,7 @@ class Database:
     def authenticate(self, username: str, password: str) -> User | None:
         with self._lock, self._connection() as connection:
             row = connection.execute(
-                "SELECT id, username, nickname, password_hash FROM users WHERE username = ?",
+                "SELECT id, username, password_hash FROM users WHERE username = ?",
                 (username.strip(),),
             ).fetchone()
         if row is None:
@@ -341,13 +325,13 @@ class Database:
                     "UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                     (self._hasher.hash(password), row["id"]),
                 )
-        return User(int(row["id"]), str(row["username"]), str(row["nickname"]))
+        return User(int(row["id"]), str(row["username"]))
 
     def list_face_profiles(self) -> list[tuple[User, np.ndarray]]:
         with self._lock, self._connection() as connection:
             rows = connection.execute(
                 """
-                SELECT users.id, users.username, users.nickname, face_profiles.embedding
+                SELECT users.id, users.username, face_profiles.embedding
                 FROM face_profiles
                 JOIN users ON users.id = face_profiles.user_id
                 ORDER BY users.id, face_profiles.id
@@ -358,7 +342,6 @@ class Database:
                 User(
                     int(row["id"]),
                     str(row["username"]),
-                    str(row["nickname"]),
                 ),
                 np.frombuffer(row["embedding"], dtype=np.float32).copy(),
             )
@@ -389,20 +372,20 @@ class Database:
     def get_user(self, user_id: int) -> User | None:
         with self._lock, self._connection() as connection:
             row = connection.execute(
-                "SELECT id, username, nickname FROM users WHERE id = ?",
+                "SELECT id, username FROM users WHERE id = ?",
                 (user_id,),
             ).fetchone()
         if row is None:
             return None
-        return User(int(row["id"]), str(row["username"]), str(row["nickname"]))
+        return User(int(row["id"]), str(row["username"]))
 
     def list_users(self) -> list[User]:
         """Every account, the first one made first: that one is the admin."""
         with self._lock, self._connection() as connection:
             rows = connection.execute(
-                "SELECT id, username, nickname FROM users ORDER BY id"
+                "SELECT id, username FROM users ORDER BY id"
             ).fetchall()
-        return [User(int(row["id"]), str(row["username"]), str(row["nickname"])) for row in rows]
+        return [User(int(row["id"]), str(row["username"])) for row in rows]
 
     def is_admin(self, user_id: int | None) -> bool:
         users = self.list_users()
@@ -451,7 +434,7 @@ class Database:
         code = re.sub(r"[\s-]", "", code).upper()
         with self._lock, self._connection() as connection:
             row = connection.execute(
-                "SELECT id, username, nickname, recovery_code_hash FROM users WHERE username = ?",
+                "SELECT id, username, recovery_code_hash FROM users WHERE username = ?",
                 (username.strip(),),
             ).fetchone()
         if row is None or row["recovery_code_hash"] is None:
@@ -460,7 +443,7 @@ class Database:
             self._hasher.verify(row["recovery_code_hash"], code)
         except VerifyMismatchError:
             return None
-        return User(int(row["id"]), str(row["username"]), str(row["nickname"]))
+        return User(int(row["id"]), str(row["username"]))
 
     @staticmethod
     def _replace_embeddings(
@@ -483,11 +466,9 @@ class Database:
         self,
         user_id: int,
         username: str,
-        nickname: str,
     ) -> User:
         username = username.strip()
-        nickname = nickname.strip()
-        errors = self.validate_user_profile(username, nickname)
+        errors = self.validate_username(username)
         if errors:
             raise ValueError(next(iter(errors.values())))
         with self._lock, self._connection() as connection:
@@ -495,20 +476,19 @@ class Database:
                 connection.execute(
                     """
                     UPDATE users
-                    SET username = ?, nickname = ?, updated_at = CURRENT_TIMESTAMP
+                    SET username = ?, updated_at = CURRENT_TIMESTAMP
                     WHERE id = ?
                     """,
-                    (username, nickname, user_id),
+                    (username, user_id),
                 )
             except sqlite3.IntegrityError as error:
                 raise ValueError("ชื่อผู้ใช้นี้มีอยู่แล้ว") from error
-        return User(user_id, username, nickname)
+        return User(user_id, username)
 
     @staticmethod
-    def validate_user_profile(username: str, nickname: str) -> dict[str, str]:
+    def validate_username(username: str) -> dict[str, str]:
         errors: dict[str, str] = {}
         username = username.strip()
-        nickname = nickname.strip()
         if not username:
             errors["username"] = "กรุณากรอกชื่อผู้ใช้"
         elif USERNAME_START_PATTERN.match(username) is None:
@@ -521,21 +501,14 @@ class Database:
             errors["username"] = (
                 "ใช้ได้เฉพาะตัวอักษรภาษาอังกฤษตัวเล็กกับตัวเลขเท่านั้น"
             )
-        if not nickname:
-            errors["nickname"] = "กรุณากรอกชื่อเล่น"
-        elif NICKNAME_PATTERN.fullmatch(nickname) is None:
-            errors["nickname"] = (
-                "ชื่อเล่นต้องเป็นภาษาไทยล้วนหรืออังกฤษล้วน"
-            )
         return errors
 
     @staticmethod
     def validate_new_user(
         username: str,
-        nickname: str,
         password: str,
     ) -> dict[str, str]:
-        errors = Database.validate_user_profile(username, nickname)
+        errors = Database.validate_username(username)
         if PASSWORD_PATTERN.fullmatch(password) is None:
             errors["password"] = (
                 "รหัสผ่านต้องมีอังกฤษและตัวเลข อย่างน้อย 8 ตัว"

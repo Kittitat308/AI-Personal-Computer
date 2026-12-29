@@ -151,47 +151,34 @@ class VoiceDeviceMixin:
 
     def rename_user(self) -> None:
         dialog = FormDialog(
-            "แก้ไขข้อมูลผู้ใช้",
+            "แก้ไขชื่อผู้ใช้",
             [
                 ("ชื่อผู้ใช้ (อังกฤษตัวเล็กและตัวเลข)", False, True, "ชื่อผู้ใช้"),
-                ("ชื่อเล่น", False, True, "ชื่อเล่น"),
             ],
             self.window,
             submit_text="บันทึก",
         )
         dialog.inputs[0].setText(self.state.current_username)
-        dialog.inputs[1].setText(self.state.current_nickname)
 
         def submit(values):
-            validation = self.database.validate_user_profile(values[0], values[1])
-            field_indexes = {
-                "username": 0,
-                "nickname": 1,
-            }
+            validation = self.database.validate_username(values[0])
             if validation:
-                dialog.show_errors(
-                    {
-                        field_indexes[name]: message
-                        for name, message in validation.items()
-                    }
-                )
+                dialog.show_errors({0: validation["username"]})
                 return
             try:
                 user = self.database.update_user(
                     self.state.current_user_id,
                     values[0],
-                    values[1],
                 )
             except ValueError as error:
                 dialog.show_error(str(error))
                 return
             self.state.current_username = user.username
-            self.state.current_nickname = user.nickname
-            self.window.chat.set_nickname(user.nickname)
+            self.window.chat.set_username(user.username)
             dialog.accept()
             self._show_notice(
-                "บันทึกข้อมูลแล้ว",
-                f"ชื่อผู้ใช้ {user.username} ชื่อเล่น {user.nickname}",
+                "บันทึกชื่อผู้ใช้แล้ว",
+                f"ครั้งต่อไปลงชื่อเข้าใช้ด้วยชื่อ {user.username}",
                 close_after=5,
             )
 
