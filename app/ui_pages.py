@@ -842,6 +842,79 @@ class SkillsDialog(PopupDialog):
         self.toggled.emit(skill["id"], enabled)
 
 
+class UsersDialog(PopupDialog):
+    """The accounts on this computer, for the admin. Each other account can be deleted."""
+
+    delete_requested = Signal(int)
+
+    def __init__(self, users: list, parent=None):
+        super().__init__(parent, 540)
+        self.add_heading(
+            "จัดการผู้ใช้", f"มี {len(users)} บัญชีในเครื่องนี้ บัญชีแรกเป็นผู้ดูแล"
+        )
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setObjectName("plainScroll")
+        rows = QWidget()
+        rows.setObjectName("plain")
+        rows_layout = QVBoxLayout(rows)
+        rows_layout.setContentsMargins(0, 0, px(10), 0)
+        rows_layout.setSpacing(0)
+        for index, user in enumerate(users):
+            rows_layout.addWidget(self._row(user, admin=index == 0))
+        rows_layout.addStretch()
+        scroll.setWidget(rows)
+        self.rows, self.rows_scroll = rows, scroll
+        self.card.addWidget(scroll)
+        self.card.addSpacing(px(20))
+        buttons = self.button_row()
+        close_button = QPushButton("ปิด")
+        close_button.setMinimumWidth(px(104))
+        close_button.setDefault(True)
+        close_button.clicked.connect(self.accept)
+        buttons.addStretch()
+        buttons.addWidget(close_button)
+        self.card.addLayout(buttons)
+
+    def showEvent(self, event) -> None:
+        # As high as the list, up to about five accounts; more are scrolled. Measured
+        # only now, when the texts have their real size.
+        for label in self.rows.findChildren(QLabel):
+            label.ensurePolished()
+        self.rows.layout().activate()
+        height = self.rows.layout().sizeHint().height()
+        self.rows_scroll.setFixedHeight(min(height, px(370), self.maximumHeight() // 2))
+        super().showEvent(event)
+
+    def _row(self, user, admin: bool) -> QFrame:
+        row = QFrame()
+        row.setObjectName("skillRow")
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, px(12), 0, px(12))
+        layout.setSpacing(px(16))
+        text = QVBoxLayout()
+        text.setSpacing(px(2))
+        nickname = QLabel(user.nickname)
+        nickname.setObjectName("skillName")
+        username = QLabel(user.username)
+        username.setObjectName("skillDescription")
+        text.addWidget(nickname)
+        text.addWidget(username)
+        layout.addLayout(text, 1)
+        if admin:
+            label = QLabel("ผู้ดูแล (คุณ)")
+            label.setObjectName("skillStatus")
+            layout.addWidget(label, alignment=Qt.AlignVCenter)
+        else:
+            delete = SkillsDialog._row_button("ลบ", "trash", color("danger"))
+            delete.setToolTip(f"ลบบัญชี {user.nickname}")
+            delete.clicked.connect(lambda _c=False: self.delete_requested.emit(user.id))
+            layout.addWidget(delete, alignment=Qt.AlignVCenter)
+        return row
+
+
 class MainWindow(QMainWindow):
     close_requested = Signal()
 
@@ -926,10 +999,13 @@ class MainWindow(QMainWindow):
             ("จัดการใบหน้า", "face", "face"),
             ("เปลี่ยนรหัสผ่าน", "password", "key"),
             ("สร้างรหัสกู้คืนใหม่", "recovery_code", "restore"),
+            ("จัดการผู้ใช้", "users", "users"),
             ("ลบบัญชี", "delete_account", "trash"),
             ("ล็อกหน้าจอ", "lock", "lock"),
             ("ออกจากระบบ", "logout", "logout"),
         ):
+            if key not in callbacks:
+                continue  # only the admin manages the users
             if key == "lock":
                 sizes = QMenu("ขนาดตัวอักษร", menu)
                 menu.addMenu(sizes)

@@ -336,9 +336,11 @@ class ChatMixin:
             self.window.chat.add_message("ผลการตรวจรายงาน: " + result["message"], "assistant")
 
     def open_profile_menu(self, anchor) -> None:
+        admin = self.database.is_admin(self.state.current_user_id)
         self.window.show_profile_menu(
             anchor,
             {
+                **({"users": self.manage_users} if admin else {}),
                 "rename": self.rename_user,
                 "face": self.manage_face,
                 "password": self.change_password,

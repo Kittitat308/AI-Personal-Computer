@@ -101,11 +101,84 @@ class AccountMixin:
     def delete_account(self) -> None:
         self._confirm_owner("ลบบัญชี", "ถัดไป", self._delete_account_confirmed)
 
+    def manage_users(self) -> None:
+        """The admin (the first account made) sees every account and may delete the others."""
+        if self.state.locked or not self.database.is_admin(self.state.current_user_id):
+            return
+        dialog = UsersDialog(self.database.list_users(), self.window)
+        chosen = None
+
+        def choose(user_id: int) -> None:
+            nonlocal chosen
+            chosen = self.database.get_user(user_id)
+            dialog.accept()
+
+        dialog.delete_requested.connect(choose)
+        dialog.exec()
+        if chosen is not None:
+            self._confirm_owner(
+                f"ลบบัญชี {chosen.nickname}",
+                "ถัดไป",
+                lambda admin: self._delete_other_confirmed(admin.id, chosen),
+            )
+
+    def _delete_other_confirmed(self, admin_id: int, user) -> None:
+        if self._skill_builder_running():
+            self._show_error("Claude กำลังแก้ Skill อยู่ กรุณาลบบัญชีหลังจากแก้เสร็จ")
+            return
+        dialog = ConfirmDialog(
+            f"ลบบัญชี {user.nickname} ถาวรไหม",
+            f"ใบหน้า Skill การตั้งค่า และข้อมูลทั้งหมดของ {user.username} "
+            "จะถูกลบ และเอาคืนไม่ได้",
+            "ลบบัญชี",
+            self.window,
+            danger=True,
+        )
+        if (
+            dialog.exec()
+            and not self.state.locked
+            and not self.logout_in_progress
+            and self.state.current_user_id == admin_id != user.id
+            and self.database.is_admin(admin_id)
+        ):
+            asyncio.create_task(self._delete_other_user(user))
+
+    def _skill_builder_running(self) -> bool:
+        """It may still write into the folder of the user who sent the report."""
+        return self.skill_builder_task is not None and not self.skill_builder_task.done()
+
+    async def _delete_other_user(self, user) -> None:
+        dialog = LoadingDialog("กำลังลบบัญชี", f"กำลังลบข้อมูลของ {user.nickname}...", self.window)
+        dialog.show()
+        try:
+            error = await asyncio.to_thread(self._delete_user_data, user.id)
+        except Exception as problem:
+            error = f"ลบบัญชีไม่สำเร็จ: {problem}"
+        finally:
+            dialog.close()
+
+        def show_result() -> None:
+            if error:
+                self._show_error(error)
+            else:
+                self._show_notice(
+                    "ลบบัญชีแล้ว", f"ข้อมูลของ {user.nickname} ถูกลบออกจากเครื่องแล้ว", close_after=5
+                )
+
+        # Outside this task, because a popup that waits here would block the others.
+        QTimer.singleShot(0, show_result)
+
     def _delete_account_confirmed(self, user) -> None:
+        others = [other for other in self.database.list_users() if other.id != user.id]
+        next_admin = (
+            f"\n\n{others[0].nickname} จะเป็นผู้ดูแลเครื่องแทน"
+            if others and self.database.is_admin(user.id)
+            else ""
+        )
         dialog = ConfirmDialog(
             f"ลบบัญชี {user.nickname} ถาวรไหม",
             "ใบหน้า รหัสกู้คืน การตั้งค่า รายงาน และการเข้าสู่ระบบเว็บไซต์ของบัญชีนี้"
-            "จะถูกลบทั้งหมด และเอาคืนไม่ได้",
+            "จะถูกลบทั้งหมด และเอาคืนไม่ได้" + next_admin,
             "ลบบัญชี",
             self.window,
             danger=True,

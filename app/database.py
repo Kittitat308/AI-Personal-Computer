@@ -396,6 +396,18 @@ class Database:
             return None
         return User(int(row["id"]), str(row["username"]), str(row["nickname"]))
 
+    def list_users(self) -> list[User]:
+        """Every account, the first one made first: that one is the admin."""
+        with self._lock, self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id, username, nickname FROM users ORDER BY id"
+            ).fetchall()
+        return [User(int(row["id"]), str(row["username"]), str(row["nickname"])) for row in rows]
+
+    def is_admin(self, user_id: int | None) -> bool:
+        users = self.list_users()
+        return bool(users) and users[0].id == user_id
+
     def delete_user(self, user_id: int) -> None:
         """The account with its faces, settings and skill choices."""
         with self._lock:

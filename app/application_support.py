@@ -22,6 +22,7 @@ from app.ui import (
     NoticeDialog,
     RecoveryCodeDialog,
     SkillsDialog,
+    UsersDialog,
     numpy_to_pixmap,
 )
 from app.voice import ManualRecorder, VoiceListener
@@ -53,6 +54,7 @@ __all__ = [
     "NoticeDialog",
     "RecoveryCodeDialog",
     "SkillsDialog",
+    "UsersDialog",
     "numpy_to_pixmap",
     "ManualRecorder",
     "VoiceListener",

@@ -97,6 +97,13 @@ def make_icon(kind: str, size: int = 28, color: str = "#ededed") -> QIcon:
         painter.setPen(Qt.NoPen)
         painter.drawEllipse(QPointF(14 * scale, 8 * scale), 5 * scale, 5 * scale)
         painter.drawRoundedRect(QRectF(5 * scale, 15 * scale, 18 * scale, 11 * scale), 8, 8)
+    elif kind == "users":
+        painter.setBrush(QColor(color))
+        painter.setPen(Qt.NoPen)
+        painter.drawEllipse(QPointF(10 * scale, 9 * scale), 4.5 * scale, 4.5 * scale)
+        painter.drawRoundedRect(QRectF(2 * scale, 15.5 * scale, 16 * scale, 10 * scale), 7 * scale, 7 * scale)
+        painter.drawEllipse(QPointF(20.5 * scale, 10 * scale), 3.5 * scale, 3.5 * scale)
+        painter.drawRoundedRect(QRectF(20 * scale, 16 * scale, 6.5 * scale, 8 * scale), 3 * scale, 3 * scale)
     elif kind == "folder":
         path = QPainterPath()
         path.moveTo(3 * scale, 8 * scale)
