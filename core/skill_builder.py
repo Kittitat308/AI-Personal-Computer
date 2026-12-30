@@ -19,6 +19,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any, Callable
 
+import psutil
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -128,6 +129,21 @@ def _claude_arguments(workspace: Path) -> list[str]:
     ]
 
 
+def _kill_tree(pid: int) -> None:
+    """Stop Claude and every program it started; those would go on, and keep its folder."""
+    try:
+        claude = psutil.Process(pid)
+        processes = [*claude.children(recursive=True), claude]
+    except psutil.NoSuchProcess:
+        return
+    for process in processes:
+        try:
+            process.kill()
+        except psutil.NoSuchProcess:
+            pass
+    psutil.wait_procs(processes, timeout=5)
+
+
 async def _run_claude(workspace: Path, prompt: str, session_id: str | None) -> dict:
     """One Claude CLI run; its JSON result, including ``session_id``."""
     claude = shutil.which("claude")
@@ -152,7 +168,7 @@ async def _run_claude(workspace: Path, prompt: str, session_id: str | None) -> d
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), CLAUDE_TIMEOUT_SECONDS)
     except (asyncio.TimeoutError, asyncio.CancelledError):
-        process.kill()
+        await asyncio.to_thread(_kill_tree, process.pid)
         await process.wait()
         raise
     try:

@@ -407,7 +407,7 @@ class LiteRTAI:
         todo = [skill_id for skill_id in self.skills
                 if skill_id not in self.bases and self._has_worker(skill_id)
                 and self.broken.get(skill_id) != self._base_key(skill_id)]
-        return sorted(todo, key=lambda skill_id: len(self.registry.definitions[skill_id].instructions))
+        return sorted(todo, key=lambda skill_id: len(self._base_key(skill_id)[2] or ""))
 
     async def _prepare(self) -> None:
         """Reads in the background whatever is not read yet: Chat's new prompt after a skill

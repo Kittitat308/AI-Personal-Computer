@@ -655,8 +655,9 @@ class UseSharedDialog(ConfirmDialog):
     """Asks before a shared skill is used. For a skill new to the user it also asks for the
     group, so the sender's word for it need not become one more group. ``tag`` is the answer."""
 
-    def __init__(self, title: str, message: str, tag: str, tags: list[str] | None, parent=None):
-        super().__init__(title, message, "นำมาใช้", parent)
+    def __init__(self, title: str, message: str, confirm_text: str, tag: str,
+                 tags: list[str] | None, parent=None):
+        super().__init__(title, message, confirm_text, parent)
         self.tag = tag
         if tags is None:
             return  # the user has the skill already, under a group of their own

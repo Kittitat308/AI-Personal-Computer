@@ -37,6 +37,8 @@ class DesktopApplication(
         # user can report it.
         self.last_turn: dict | None = None
         self.skill_builder_task: asyncio.Task | None = None
+        # Whose skills Claude is working on, until its changes are in use.
+        self.claude_fixing: int | None = None
         # The signed-in user's own skill choices; a skill with none is on when
         # it is one of the system's own skills.
         self.skill_choices: dict[str, bool] = {}

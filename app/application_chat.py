@@ -334,7 +334,32 @@ class ChatMixin:
             return
         asyncio.create_task(self._refresh_skills_dialog(f"ลบ {skill_id} ที่แชร์มาแล้ว"))
 
+    def _ask_to_stop_claude(self, change: str, title: str, message: str, confirm: str) -> tuple[bool, list[str]]:
+        """The texts of a popup that asks before a skill in use is changed. Claude works on a
+        copy of all the skills, which would come back over the user's change, so while it does
+        the popup asks to stop it as well. Returns whether it does, and the three texts."""
+        if self.claude_fixing is None or self.claude_fixing != self.state.current_user_id:
+            return False, [title, message, confirm]
+        return True, [
+            "Claude กำลังแก้ Skill อยู่",
+            f"ต้องหยุด Claude ก่อนถึงจะ{change}ได้ สิ่งที่ Claude แก้ไว้จะไม่ถูกใช้\n\n{message}",
+            f"หยุดและ{confirm}",
+        ]
+
+    async def _stop_claude(self, user_id: int, agreed: bool) -> None:
+        """Before a skill in use is changed. Called with the task lock, which Claude's changes
+        need as well, so they are never stopped half way in."""
+        if self.claude_fixing != user_id:
+            return  # it has finished meanwhile, or works for someone else
+        if not agreed:
+            raise ValueError("Claude กำลังแก้ Skill อยู่ กรุณาลองใหม่อีกครั้ง")
+        self.skill_builder_task.cancel()
+        await asyncio.gather(self.skill_builder_task, return_exceptions=True)
+        if self.state.current_user_id == user_id:
+            self.window.chat.add_message("หยุดการตรวจรายงานแล้วครับ", "assistant")
+
     def _delete_skill(self, skill_id: str, version: str) -> None:
+        user_id = self.state.current_user_id
         registry = self.controller.registry
         folders = registry.folders
         others = [
@@ -352,20 +377,22 @@ class ChatMixin:
             "ยังมีฉบับอื่นในหน้า " + ", ".join(others) if others
             else "ไม่มีฉบับอื่นเก็บไว้ ลบแล้วเอากลับมาไม่ได้"
         )
-        dialog = ConfirmDialog(
-            f"ลบ {skill_id} ไหม" if version == "active" else f"ลบ {skill_id} ที่บันทึกไว้ไหม",
-            f"{effect}\n\n{left}",
-            "ลบ",
-            self.skills_dialog,
-            danger=True,
-        )
+        stop, texts = False, [f"ลบ {skill_id} ที่บันทึกไว้ไหม", f"{effect}\n\n{left}", "ลบ"]
+        if version == "active":
+            stop, texts = self._ask_to_stop_claude(
+                f"ลบ {skill_id} ", f"ลบ {skill_id} ไหม", f"{effect}\n\n{left}", "ลบ"
+            )
+        dialog = ConfirmDialog(*texts, self.skills_dialog, danger=True)
         if dialog.exec():
-            asyncio.create_task(self._delete_skill_async(skill_id, version, folders))
+            asyncio.create_task(self._delete_skill_async(skill_id, version, folders, user_id, stop))
 
-    async def _delete_skill_async(self, skill_id: str, version: str, folders) -> None:
+    async def _delete_skill_async(self, skill_id: str, version: str, folders, user_id: int,
+                                  stop_claude: bool) -> None:
         try:
             # Waits for a running request, so no task loses the skill it is using.
             async with self.controller.task_lock:
+                if version == "active":
+                    await self._stop_claude(user_id, stop_claude)
                 await self.controller.registry.delete_skill(skill_id, version, folders)
         except (ValueError, OSError) as error:
             self._show_error(f"ลบ Skill ไม่สำเร็จ: {error}")
@@ -375,6 +402,7 @@ class ChatMixin:
             await self.controller.prepare_skills()
 
     def _restore_skill(self, skill_id: str, source: str) -> None:
+        user_id = self.state.current_user_id
         tag = None  # the group to put it under; None: as it is
         if source.startswith("shared:"):
             sender_id = int(source.removeprefix("shared:"))
@@ -390,40 +418,50 @@ class ChatMixin:
                 skill.tag for kind in ("active", "saved", "default")
                 for skill in registry.versions(kind).values()
             ]
-            dialog = UseSharedDialog(
+            stop, texts = self._ask_to_stop_claude(
+                f"ใช้ {skill_id} จาก {sender} ",
                 f"ใช้ {skill_id} จาก {sender} ไหม",
                 "Skill เป็นโปรแกรมที่ทำงานบนเครื่องนี้ได้จริง ใช้เฉพาะจากคนที่ไว้ใจ\n\n"
                 + ("ฉบับที่ใช้อยู่ตอนนี้จะหายไป ถ้ายังไม่ได้บันทึก" if skill_id in registry.definitions
                    else "ตอนนี้คุณยังไม่มี Skill นี้ใช้งานอยู่"),
-                own if own is not None else shared.tag,
-                groups,
-                self.skills_dialog,
+                "นำมาใช้",
+            )
+            dialog = UseSharedDialog(
+                *texts, own if own is not None else shared.tag, groups, self.skills_dialog
             )
         else:
             name = "ฉบับที่บันทึกไว้" if source == "saved" else "ฉบับเริ่มต้นของระบบ"
-            dialog = ConfirmDialog(
+            stop, texts = self._ask_to_stop_claude(
+                f"เปลี่ยน {skill_id} ",
                 "คืนค่า Skill",
                 f"คืนค่า {skill_id} เป็น{name}? ฉบับที่ใช้อยู่ตอนนี้จะหายไป ถ้ายังไม่ได้บันทึก",
                 "คืนค่า",
-                self.skills_dialog,
             )
+            dialog = ConfirmDialog(*texts, self.skills_dialog)
         folders = self.controller.registry.folders
         if dialog.exec():
             if source.startswith("shared:"):
                 tag = dialog.tag
-            asyncio.create_task(self._restore_skill_async(skill_id, source, name, folders, tag))
+            asyncio.create_task(
+                self._restore_skill_async(skill_id, source, name, folders, tag, user_id, stop)
+            )
 
     async def _restore_skill_async(self, skill_id: str, source: str, name: str, folders,
-                                   tag: str | None) -> None:
+                                   tag: str | None, user_id: int, stop_claude: bool) -> None:
         try:
             # Waits for a running request, so no task uses the skill as it is replaced.
             async with self.controller.task_lock:
+                await self._stop_claude(user_id, stop_claude)
                 if tag is not None and self.controller.registry.folders == folders:
                     self.controller.registry.set_shared_tag(skill_id, source, tag)
                 await self.controller.registry.restore_skill(skill_id, source, folders)
         except (ValueError, OSError) as error:
             self._show_error(f"คืนค่า Skill ไม่สำเร็จ: {error}")
             return
+        # On, also when it was switched off before: the user has just asked for it.
+        self.database.set_skill_enabled(user_id, skill_id, True)
+        if self.state.current_user_id == user_id:
+            self.skill_choices[skill_id] = True
         await self._refresh_skills_dialog(f"เปลี่ยน {skill_id} เป็น{name}แล้ว")
         await self.controller.prepare_skills()
 
@@ -456,6 +494,7 @@ class ChatMixin:
             "wrong, if anything, and fix it.\n\n"
             + json.dumps(turn, ensure_ascii=False, indent=2)
         )
+        self.claude_fixing = user_id
         try:
             result = await self.controller.build_skills(
                 request, progress=lambda text: self.window.chat.show_activity_error(text)
@@ -465,6 +504,8 @@ class ChatMixin:
         except Exception as error:
             print(f"SKILL BUILDER ERROR: {error}")
             result = {"status": "failed", "message": "ตรวจรายงานไม่สำเร็จครับ", "error": str(error)}
+        finally:
+            self.claude_fixing = None
         if self.database.get_user(user_id) is None:
             return  # the account was deleted meanwhile
         # A new skill is on, also when one of the same name was once switched off.
