@@ -97,9 +97,14 @@ QLabel#skillDescription { color: $muted; font-size: @14; }
 QLabel#skillVersion { color: $muted; font-size: @12; }
 QPushButton#small { background: transparent; border-radius: @8; padding: @6 @12; font-size: @13; }
 QPushButton#small:hover { background: $hover; }
+QPushButton#filter { background: $field; border-radius: @8; padding: @6 @12; font-size: @13; }
+QPushButton#filter:hover { background: $hover; }
 QPushButton#small:disabled { color: $muted; border-color: transparent; }
 QPushButton#small[done="true"]:disabled { color: $success; }
 QLabel#skillStatus { color: $success; font-size: @13; }
+QLabel#skillStatus[error="true"] { color: $danger; }
+QPlainTextEdit#promptText { background: $field; border: 1px solid $border; border-radius: @10; padding: @8 @10; selection-background-color: #555555; selection-color: white; }
+QPlainTextEdit#promptText:focus { border-color: $text; }
 
 QScrollArea { border: none; background: transparent; }
 QScrollBar:vertical { background: transparent; width: @10; margin: @2; }

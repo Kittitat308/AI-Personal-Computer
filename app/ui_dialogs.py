@@ -1,19 +1,37 @@
 from app.ui_common import *
 
-class PopupDialog(QDialog):
-    """A black card in the middle of the window, without the system's title bar.
-    ``self.card`` is its layout. It is never larger than the screen."""
+class Shade(QWidget):
+    """Covers the page under a popup and takes its clicks."""
 
-    def __init__(self, parent=None, width: int = 440):
-        super().__init__(parent)
+    def paintEvent(self, event) -> None:
+        del event
+        QPainter(self).fillRect(self.rect(), QColor(0, 0, 0, 130))
+
+    def event(self, event) -> bool:
+        if event.type() in (
+            QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick,
+            QEvent.Wheel, QEvent.ContextMenu,
+        ):
+            return True
+        return super().event(event)
+
+
+class PopupDialog(QDialog):
+    """A black card in the middle of the window. ``self.card`` is its layout.
+
+    It is a part of the window, not a window of its own: the page behind is blocked, but
+    the window can still be moved, minimized, resized and closed."""
+
+    def __init__(self, parent, width: int = 440):
+        self.host = parent.window()
+        super().__init__(self.host)
         self.setObjectName("popup")
-        self.setModal(True)
-        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        window = parent.window() if parent is not None else self
-        screen = window.screen().availableSize()
-        self.setFixedWidth(min(px(width), screen.width() - px(24)))
-        self.setMaximumHeight(screen.height() - px(24))
+        self.setWindowFlags(Qt.Widget)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.shade: Shade | None = None
+        self.focus_before: QWidget | None = None
+        self.setFixedWidth(min(px(width), self.host.width() - px(24)))
+        self.setMaximumHeight(self.host.height() - px(24))
         self.card = QVBoxLayout(self)
         self.card.setContentsMargins(px(28), px(24), px(28), px(24))
         self.card.setSpacing(0)
@@ -28,14 +46,80 @@ class PopupDialog(QDialog):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if event.spontaneous():
+            return  # the window came back from being minimized
         for button in self.findChildren(QPushButton):
             button.setCursor(Qt.PointingHandCursor)
+        if self.shade is None:
+            self.shade = Shade(self.host)
+            self.host.installEventFilter(self)
+            self.focus_before = QApplication.focusWidget()
+        self.shade.setGeometry(self.host.rect())
+        self.shade.show()
+        self.shade.raise_()
+        self.raise_()
         self._fit_height()
+        self._take_focus()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        if event.spontaneous() or self.shade is None:
+            return
+        self.host.removeEventFilter(self)
+        self.shade.hide()
+        self.shade.deleteLater()
+        self.shade = None
+        self.host.fit_minimum()
+        focus, before, self.focus_before = QApplication.focusWidget(), self.focus_before, None
+        try:
+            if before is not None and before.isVisible() and (focus is None or not focus.isVisible()
+                                                              or self.isAncestorOf(focus) or focus is self):
+                before.setFocus(Qt.OtherFocusReason)
+        except RuntimeError:
+            pass  # it was deleted meanwhile
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.host and event.type() == QEvent.Resize and self.shade is not None:
+            self.shade.setGeometry(self.host.rect())
+            self.setMaximumHeight(max(self.host.height() - px(24), self.minimumHeight()))
+            self._center()
+        return super().eventFilter(watched, event)
+
+    def _tab_widgets(self) -> list[QWidget]:
+        """What Tab goes through, in order. (Not with nextInFocusChain(): in PySide it
+        deletes widgets that are still in use.)"""
+        return [
+            widget for widget in self.findChildren(QWidget)
+            if widget.isVisible() and widget.isEnabled() and widget.focusPolicy() & Qt.TabFocus
+        ]
+
+    def _take_focus(self) -> None:
+        """Typing must reach the popup, never the page behind it."""
+        focus = QApplication.focusWidget()
+        if focus is not None and self.isAncestorOf(focus):
+            return
+        widgets = self._tab_widgets()
+        default = [w for w in widgets if isinstance(w, QPushButton) and w.isDefault()]
+        fields = [w for w in widgets if isinstance(w, QLineEdit)]
+        (fields + default + widgets + [self])[0].setFocus(Qt.OtherFocusReason)
+
+    def focusNextPrevChild(self, forward: bool) -> bool:
+        """Tab stays inside the popup."""
+        widgets = self._tab_widgets()
+        if widgets:
+            focus = QApplication.focusWidget()
+            step = 1 if forward else -1
+            index = widgets.index(focus) + step if focus in widgets else (0 if forward else -1)
+            widgets[index % len(widgets)].setFocus(
+                Qt.TabFocusReason if forward else Qt.BacktabFocusReason
+            )
+        return True
 
     def _fit_height(self) -> None:
         """As high as the content. Qt itself stops at two thirds of the screen."""
         wanted = max(self.card.heightForWidth(self.width()), self.card.sizeHint().height())
         self.resize(self.width(), min(wanted, self.maximumHeight()))
+        self.host.fit_minimum()
         self._center()
 
     def event(self, event) -> bool:
@@ -47,10 +131,7 @@ class PopupDialog(QDialog):
         return handled
 
     def _center(self) -> None:
-        """Again after a size change; Qt centers only the first size."""
-        if self.parentWidget() is not None:
-            middle = self.parentWidget().window().geometry().center()
-            self.move(middle.x() - self.width() // 2, middle.y() - self.height() // 2)
+        self.move((self.host.width() - self.width()) // 2, (self.host.height() - self.height()) // 2)
 
     def add_heading(self, title: str, hint: str = "") -> QLabel:
         heading = QLabel(title)
@@ -493,11 +574,9 @@ class FaceScanDialog(PopupDialog):
         cancel = QPushButton("ยกเลิก")
         self.retry_button = QPushButton("ลองอีกครั้ง")
         self.retry_button.setEnabled(False)
-        self.retry_button.setVisible(show_retry_button)
         self.next_button = QPushButton("ยืนยัน")
         self.next_button.setObjectName("primary")
         self.next_button.setEnabled(False)
-        self.next_button.setVisible(show_next_button)
         cancel.clicked.connect(self.reject)
         self.retry_button.clicked.connect(self.retry_requested)
         self.next_button.clicked.connect(self.next_requested)
@@ -508,6 +587,9 @@ class FaceScanDialog(PopupDialog):
         for button in (cancel, self.retry_button, self.next_button):
             button.setMinimumWidth(px(104))
         self.card.addLayout(buttons)
+        # Only now: before they are in the popup they would show as windows of their own.
+        self.retry_button.setVisible(show_retry_button)
+        self.next_button.setVisible(show_next_button)
 
     def show_frame(self, pixmap: QPixmap) -> None:
         if not self._complete:

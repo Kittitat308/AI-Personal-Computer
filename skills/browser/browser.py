@@ -1,12 +1,13 @@
 import asyncio
 import contextlib
+import json
 import re
 from urllib.parse import urlparse
 
 import httpx
 from playwright.async_api import async_playwright
 
-from config import CHROMIUM_URL, WEBSITES_FILE
+from config import CHROMIUM_URL, USER_WEBSITES_FILE, WEBSITES_FILE
 
 
 class BrowserController:
@@ -48,6 +49,15 @@ class BrowserController:
                 websites[self._normalized(match.group(2))] = match.group(1).strip()
         return websites
 
+    def _user_websites(self) -> dict[str, tuple[str, str]]:
+        """The same for the user's own websites, with the URL exactly as they wrote it.
+        Read each time, as they can be changed while this skill runs."""
+        try:
+            websites = json.loads(USER_WEBSITES_FILE.read_text(encoding="utf-8"))
+            return {self._normalized(url): (url, name) for url, name in websites.items()}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
     def _validate_url(self, url: str) -> tuple[str, str]:
         """The URL to open and the website's name from the Websites list."""
         if not isinstance(url, str):
@@ -59,9 +69,11 @@ class BrowserController:
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("Only valid HTTP and HTTPS URLs are allowed")
 
-        # Only the websites listed in skill.md may be opened, so a URL the
-        # model made up or copied wrongly is refused instead of opened.
+        # Only the websites listed in skill.md or by the user may be opened, so a
+        # URL the model made up or copied wrongly is refused instead of opened.
         name = self._listed_websites().get(self._normalized(url))
+        if name is None and self._normalized(url) in (own := self._user_websites()):
+            return own[self._normalized(url)]
         if name is None:
             raise ValueError(f"Unknown website: {url}")
 

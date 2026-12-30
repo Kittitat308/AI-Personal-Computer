@@ -1,6 +1,7 @@
 {
   "description": "Works out math calculations: add, subtract, multiply, divide, powers, square roots and brackets. Not for opening the Calculator program.",
   "summary": "คำนวณตัวเลข",
+  "tag": "ข้อมูล",
   "examples": [
     "สามคูณสองเท่ากับเท่าไร",
     "ร้อยยี่สิบบวกแปดสิบ",

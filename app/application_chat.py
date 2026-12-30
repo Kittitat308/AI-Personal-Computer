@@ -13,7 +13,12 @@ class ChatMixin:
             try:
                 await self.controller.set_active_user(user_id)
                 self.skill_choices = await asyncio.to_thread(self.database.get_skill_choices, user_id)
+                await self._load_prompts(user_id)
                 await self.controller.prepare_skills()
+                self.prompts_reading.clear()
+                self.prompts_failed.clear()
+                prompts = await asyncio.to_thread(self.database.list_prompts, user_id)
+                self._apply_prompts_now({prompt.id for prompt in prompts if prompt.enabled})
             except Exception as error:
                 errors.append(f"เตรียมข้อมูลผู้ใช้ไม่สำเร็จ: {error}")
 
@@ -219,6 +224,12 @@ class ChatMixin:
         self.skills_dialog.toggled.connect(self._on_skill_toggled)
         self.skills_dialog.save_requested.connect(self._save_skill)
         self.skills_dialog.restore_requested.connect(self._restore_skill)
+        self.skills_dialog.share_requested.connect(self._share_skill)
+        self.skills_dialog.delete_shared_requested.connect(self._delete_shared_skill)
+        self.skills_dialog.delete_requested.connect(self._delete_skill)
+        self.skills_dialog.accept_changed.connect(
+            lambda accept: self.database.set_accept_shared(self.state.current_user_id, accept)
+        )
         asyncio.create_task(self._refresh_skills_dialog())
         # open(), not exec(): restoring runs on the event loop while it is shown.
         self.skills_dialog.open()
@@ -232,7 +243,7 @@ class ChatMixin:
             data = {
                 "active": [
                     {"id": skill_id, "description": definitions[skill_id].summary or catalog[skill_id],
-                     "version": definitions[skill_id].version,
+                     "tag": definitions[skill_id].tag, "version": definitions[skill_id].version,
                      "enabled": self._skill_enabled(skill_id)}
                     for skill_id in sorted(catalog)
                 ],
@@ -241,9 +252,19 @@ class ChatMixin:
                 versions = self.controller.registry.versions(source)
                 data[source] = [{"id": skill_id,
                                  "description": versions[skill_id].summary or versions[skill_id].description,
-                                 "version": versions[skill_id].version}
+                                 "tag": versions[skill_id].tag, "version": versions[skill_id].version}
                                 for skill_id in sorted(versions)]
-            self.skills_dialog.refresh(data, status)
+            names = self._sender_names()
+            data["shared"] = [
+                {"id": skill_id, "description": skill.summary or skill.description,
+                 "tag": skill.tag, "version": skill.version, "sender_id": sender_id,
+                 "sender": names[sender_id]}
+                for sender_id, (_name, skills) in self.controller.registry.shared_skills().items()
+                for skill_id, skill in sorted(skills.items())
+            ]
+            user_id = self.state.current_user_id
+            accepting = user_id is not None and self.database.get_device_settings(user_id).accept_shared
+            self.skills_dialog.refresh(data, status, accepting)
 
     def _save_skill(self, skill_id: str) -> None:
         try:
@@ -253,27 +274,157 @@ class ChatMixin:
             return
         asyncio.create_task(self._refresh_skills_dialog(f"บันทึก {skill_id} แล้ว"))
 
-    def _restore_skill(self, skill_id: str, source: str) -> None:
-        name = "ฉบับที่บันทึกไว้" if source == "saved" else "ฉบับเริ่มต้นของระบบ"
+    def _sender_names(self) -> dict[int, str]:
+        """Who sent the shared skills: the name now, or the last one of a deleted account."""
+        names = {
+            sender_id: name
+            for sender_id, (name, _skills) in self.controller.registry.shared_skills().items()
+        }
+        return names | {user.id: user.username for user in self.database.list_users()}
+
+    def _share_skill(self, skill_id: str, version: str) -> None:
+        sender_id = self.state.current_user_id
+        others = [user for user in self.database.list_users() if user.id != sender_id]
+        if not others:
+            self._show_notice("แชร์ Skill", "ยังไม่มีบัญชีอื่นในเครื่องนี้")
+            return
+        which = "บันทึกไว้" if version == "saved" else "ใช้อยู่"
+        dialog = ShareSkillDialog(skill_id, which, others, self.skills_dialog)
+
+        def send(receiver_id: int) -> None:
+            if self.state.current_user_id != sender_id or self.database.get_user(receiver_id) is None:
+                dialog.reject()
+                return
+            if not self.database.get_device_settings(receiver_id).accept_shared:
+                dialog.show_closed(receiver_id)
+                return
+            try:
+                self.controller.registry.share_skill(
+                    skill_id, version, sender_id, self.state.current_username, receiver_id
+                )
+            except ValueError as error:
+                dialog.show_result(receiver_id, str(error), error=True)
+            except OSError as error:
+                print(f"SHARE SKILL ERROR: {error}")
+                dialog.show_result(receiver_id, "ส่งไม่สำเร็จ", error=True)
+            else:
+                dialog.show_result(receiver_id, "ส่งแล้ว")
+
+        for user in others:
+            if not self.database.get_device_settings(user.id).accept_shared:
+                dialog.show_closed(user.id)
+        dialog.send_requested.connect(send)
+        dialog.exec()
+
+    def _delete_shared_skill(self, skill_id: str, sender_id: int) -> None:
+        folders = self.controller.registry.folders
         dialog = ConfirmDialog(
-            "คืนค่า Skill",
-            f"คืนค่า {skill_id} เป็น{name}? ฉบับที่ใช้อยู่ตอนนี้จะหายไป ถ้ายังไม่ได้บันทึก",
-            "คืนค่า",
+            f"ลบ {skill_id} จาก {self._sender_names().get(sender_id, '?')} ไหม",
+            "ลบเฉพาะฉบับที่แชร์มา Skill ที่ใช้งานอยู่จะไม่เปลี่ยน",
+            "ลบ",
             self.skills_dialog,
+            danger=True,
         )
+        if not dialog.exec() or self.controller.registry.folders != folders:
+            return
+        try:
+            self.controller.registry.delete_shared(skill_id, sender_id)
+        except (ValueError, OSError) as error:
+            self._show_error(f"ลบ Skill ที่แชร์มาไม่สำเร็จ: {error}")
+            return
+        asyncio.create_task(self._refresh_skills_dialog(f"ลบ {skill_id} ที่แชร์มาแล้ว"))
+
+    def _delete_skill(self, skill_id: str, version: str) -> None:
+        registry = self.controller.registry
+        folders = registry.folders
+        others = [
+            f"{name} (V{found[skill_id].version})"
+            for source, name in (("active", "ใช้งานอยู่"), ("saved", "ที่บันทึกไว้"), ("default", "เริ่มต้น"))
+            if source != version and skill_id in (found := registry.versions(source))
+        ]
+        if version == "saved":
+            effect = "Skill ที่ใช้งานอยู่จะไม่เปลี่ยน"
+        elif others:
+            effect = "AI จะใช้ Skill นี้ไม่ได้จนกว่าจะนำกลับมา"
+        else:
+            effect = "AI จะใช้ Skill นี้ไม่ได้อีก"
+        left = (
+            "ยังมีฉบับอื่นในหน้า " + ", ".join(others) if others
+            else "ไม่มีฉบับอื่นเก็บไว้ ลบแล้วเอากลับมาไม่ได้"
+        )
+        dialog = ConfirmDialog(
+            f"ลบ {skill_id} ไหม" if version == "active" else f"ลบ {skill_id} ที่บันทึกไว้ไหม",
+            f"{effect}\n\n{left}",
+            "ลบ",
+            self.skills_dialog,
+            danger=True,
+        )
+        if dialog.exec():
+            asyncio.create_task(self._delete_skill_async(skill_id, version, folders))
+
+    async def _delete_skill_async(self, skill_id: str, version: str, folders) -> None:
+        try:
+            # Waits for a running request, so no task loses the skill it is using.
+            async with self.controller.task_lock:
+                await self.controller.registry.delete_skill(skill_id, version, folders)
+        except (ValueError, OSError) as error:
+            self._show_error(f"ลบ Skill ไม่สำเร็จ: {error}")
+            return
+        await self._refresh_skills_dialog(f"ลบ {skill_id} แล้ว")
+        if version == "active":
+            await self.controller.prepare_skills()
+
+    def _restore_skill(self, skill_id: str, source: str) -> None:
+        tag = None  # the group to put it under; None: as it is
+        if source.startswith("shared:"):
+            sender_id = int(source.removeprefix("shared:"))
+            sender = self._sender_names().get(sender_id, "?")
+            name = f"ฉบับที่ {sender} แชร์มา"
+            registry = self.controller.registry
+            shared = registry.versions(source).get(skill_id)
+            if shared is None:
+                self._show_error(f"ไม่มี Skill ชื่อ {skill_id}")
+                return
+            own = registry.own_tag(skill_id)
+            groups = None if own is not None else [
+                skill.tag for kind in ("active", "saved", "default")
+                for skill in registry.versions(kind).values()
+            ]
+            dialog = UseSharedDialog(
+                f"ใช้ {skill_id} จาก {sender} ไหม",
+                "Skill เป็นโปรแกรมที่ทำงานบนเครื่องนี้ได้จริง ใช้เฉพาะจากคนที่ไว้ใจ\n\n"
+                + ("ฉบับที่ใช้อยู่ตอนนี้จะหายไป ถ้ายังไม่ได้บันทึก" if skill_id in registry.definitions
+                   else "ตอนนี้คุณยังไม่มี Skill นี้ใช้งานอยู่"),
+                own if own is not None else shared.tag,
+                groups,
+                self.skills_dialog,
+            )
+        else:
+            name = "ฉบับที่บันทึกไว้" if source == "saved" else "ฉบับเริ่มต้นของระบบ"
+            dialog = ConfirmDialog(
+                "คืนค่า Skill",
+                f"คืนค่า {skill_id} เป็น{name}? ฉบับที่ใช้อยู่ตอนนี้จะหายไป ถ้ายังไม่ได้บันทึก",
+                "คืนค่า",
+                self.skills_dialog,
+            )
         folders = self.controller.registry.folders
         if dialog.exec():
-            asyncio.create_task(self._restore_skill_async(skill_id, source, name, folders))
+            if source.startswith("shared:"):
+                tag = dialog.tag
+            asyncio.create_task(self._restore_skill_async(skill_id, source, name, folders, tag))
 
-    async def _restore_skill_async(self, skill_id: str, source: str, name: str, folders) -> None:
+    async def _restore_skill_async(self, skill_id: str, source: str, name: str, folders,
+                                   tag: str | None) -> None:
         try:
             # Waits for a running request, so no task uses the skill as it is replaced.
             async with self.controller.task_lock:
+                if tag is not None and self.controller.registry.folders == folders:
+                    self.controller.registry.set_shared_tag(skill_id, source, tag)
                 await self.controller.registry.restore_skill(skill_id, source, folders)
         except (ValueError, OSError) as error:
             self._show_error(f"คืนค่า Skill ไม่สำเร็จ: {error}")
             return
-        await self._refresh_skills_dialog(f"คืนค่า {skill_id} เป็น{name}แล้ว")
+        await self._refresh_skills_dialog(f"เปลี่ยน {skill_id} เป็น{name}แล้ว")
         await self.controller.prepare_skills()
 
     def _on_skill_toggled(self, skill_id: str, enabled: bool) -> None:

@@ -1,6 +1,7 @@
 {
   "description": "Plays a named or described song, clip, video, news, film, cartoon, sport or channel, even on YouTube.",
   "summary": "เปิดเพลงและวิดีโอบน YouTube",
+  "tag": "โปรแกรมและเว็บ",
   "uses": [
     "chromium"
   ],

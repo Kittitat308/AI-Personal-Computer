@@ -173,10 +173,15 @@ class LifecycleMixin:
         self.registration_timer.stop()
         self.recovery_timer.stop()
         self.face.close_camera()
+        self.window.close_popups()
         asyncio.create_task(self._shutdown_and_close_window())
 
     async def _shutdown_and_close_window(self) -> None:
         try:
+            # Signing in or out, or deleting an account, is finished first.
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and self.window.show_closing():
+                await asyncio.sleep(0.1)
             await self.close()
         finally:
             self.window.finish_close()

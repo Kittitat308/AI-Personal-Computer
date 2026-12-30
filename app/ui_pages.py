@@ -2,6 +2,7 @@ import math
 
 from app.ui_common import *
 from app.ui_dialogs import (
+    ConfirmDialog,
     FaceScanDialog,
     FormDialog,
     LoadingDialog,
@@ -10,6 +11,7 @@ from app.ui_dialogs import (
     NoticeDialog,
     PopupDialog,
 )
+from core.user_prompts import NAME_CHARS, TEXT_CHARS, TOTAL_CHARS
 
 
 REPORT_BUTTON_SECONDS = 10
@@ -107,6 +109,7 @@ class ChatPage(QWidget):
     stop_requested = Signal()
     report_requested = Signal()
     skills_requested = Signal()
+    prompts_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -182,10 +185,13 @@ class ChatPage(QWidget):
         self.side_line.setFixedHeight(1)
         layout.addWidget(self.side_line)
         self.skills_button = QPushButton()
-        self.skills_button.setObjectName("sideButton")
-        self.skills_button.setCursor(Qt.PointingHandCursor)
         self.skills_button.clicked.connect(self.skills_requested)
-        layout.addWidget(self.skills_button)
+        self.prompts_button = QPushButton()
+        self.prompts_button.clicked.connect(self.prompts_requested)
+        for button in (self.skills_button, self.prompts_button):
+            button.setObjectName("sideButton")
+            button.setCursor(Qt.PointingHandCursor)
+            layout.addWidget(button)
         layout.addStretch()
         self.profile_button = ProfileButton("ผู้ใช้")
         self.profile_button.clicked.connect(
@@ -305,9 +311,10 @@ class ChatPage(QWidget):
             row.apply_scale()
         self.mode_layout.setContentsMargins(px(3), px(3), px(3), px(3))
         self.mode_layout.setSpacing(px(2))
-        self.skills_button.setIcon(make_icon("layers", px(20)))
-        self.skills_button.setIconSize(QSize(px(20), px(20)))
-        self.skills_button.setFixedHeight(px(40))
+        for button, icon in ((self.skills_button, "layers"), (self.prompts_button, "document")):
+            button.setIcon(make_icon(icon, px(20)))
+            button.setIconSize(QSize(px(20), px(20)))
+            button.setFixedHeight(px(40))
         self.profile_button.apply_scale()
 
         margin = px(24)
@@ -352,11 +359,14 @@ class ChatPage(QWidget):
         self.fold_button.setToolTip("กางแถบด้านซ้าย" if folded else "พับแถบด้านซ้าย")
         for row in self.device_rows.values():
             row.set_collapsed(folded)
-        self.skills_button.setText("" if folded else "   จัดการ Skill")
-        self.skills_button.setToolTip("จัดการ Skill" if folded else "")
-        if self.skills_button.property("collapsed") != folded:
-            self.skills_button.setProperty("collapsed", folded)
-            restyle(self.skills_button)
+        for button, name in (
+            (self.skills_button, "จัดการ Skill"), (self.prompts_button, "System Prompt")
+        ):
+            button.setText("" if folded else f"   {name}")
+            button.setToolTip(name if folded else "")
+            if button.property("collapsed") != folded:
+                button.setProperty("collapsed", folded)
+                restyle(button)
         self.profile_button.set_collapsed(folded)
 
     def _fit_input(self, _size=None) -> None:
@@ -438,7 +448,8 @@ class ChatPage(QWidget):
         cursor = self.input.textCursor()
         cursor.movePosition(QTextCursor.End)
         self.input.setTextCursor(cursor)
-        self.input.setFocus()
+        if not any(popup.isVisible() for popup in self.window().findChildren(PopupDialog)):
+            self.input.setFocus()
 
     def add_message(self, text: str, role: str) -> None:
         self.greeting_page.setVisible(False)
@@ -613,15 +624,78 @@ class ChatPage(QWidget):
             self.set_mic_enabled(enabled)
 
 
+def dropdown_button() -> QPushButton:
+    button = QPushButton()
+    button.setObjectName("filter")
+    button.setAutoDefault(False)
+    button.setLayoutDirection(Qt.RightToLeft)  # the arrow after the text
+    button.setIcon(make_icon("chevron_down", px(14), color("muted")))
+    button.setIconSize(QSize(px(14), px(14)))
+    return button
+
+
+def set_dropdown_text(button: QPushButton, text: str) -> None:
+    button.setText(text.replace("&", "&&") + "  ")  # "&" would underline the next letter
+
+
+def show_choices(button: QPushButton, choices: dict[str, str], current: str, choose: Callable) -> None:
+    """The menu under a dropdown button: value -> what it says. ``choose`` gets the value picked."""
+    menu = QMenu(button.window())
+    for value, text in choices.items():
+        action = menu.addAction(text.replace("&", "&&"))
+        action.setIcon(make_menu_icon("check" if value == current else "", color("text")))
+        action.triggered.connect(lambda _c=False, picked=value: choose(picked))
+    menu.adjustSize()
+    corner = button.mapToGlobal(button.rect().bottomRight())
+    menu.exec(QPoint(corner.x() - menu.sizeHint().width(), corner.y() + px(6)))
+    menu.deleteLater()
+
+
+class UseSharedDialog(ConfirmDialog):
+    """Asks before a shared skill is used. For a skill new to the user it also asks for the
+    group, so the sender's word for it need not become one more group. ``tag`` is the answer."""
+
+    def __init__(self, title: str, message: str, tag: str, tags: list[str] | None, parent=None):
+        super().__init__(title, message, "นำมาใช้", parent)
+        self.tag = tag
+        if tags is None:
+            return  # the user has the skill already, under a group of their own
+        self.choices = {name: name for name in sorted({*tags, tag} - {""})}
+        self.choices[""] = SkillsDialog.NO_TAG
+        row = QHBoxLayout()
+        label = QLabel("หมวด")
+        label.setObjectName("fieldLabel")
+        self.tag_button = dropdown_button()
+        self.tag_button.clicked.connect(
+            lambda: show_choices(self.tag_button, self.choices, self.tag, self._choose)
+        )
+        row.addWidget(label, 1)
+        row.addWidget(self.tag_button)
+        self._choose(tag)
+        place = self.card.count() - 2  # above the buttons and the space before them
+        self.card.insertSpacing(place, px(18))
+        self.card.insertLayout(place + 1, row)
+
+    def _choose(self, tag: str) -> None:
+        self.tag = tag
+        set_dropdown_text(self.tag_button, self.choices[tag])
+        self.tag_button.setAccessibleName(f"หมวด: {self.choices[tag]}")
+
+
 class SkillsDialog(PopupDialog):
-    """Three lists picked in the sidebar: the skills in use (switch, save),
-    the saved versions and the system's own (each can be put back in use).
+    """Four lists picked in the sidebar: the skills in use (switch, save, share), the saved
+    versions, the system's own and those other users sent (each can be put into use).
     Every action is the app's to carry out; refresh() shows the result."""
 
     toggled = Signal(str, bool)
     save_requested = Signal(str)
-    restore_requested = Signal(str, str)  # skill ID, "saved" or "default"
+    restore_requested = Signal(str, str)  # skill ID, "saved", "default" or "shared:<user ID>"
+    share_requested = Signal(str, str)  # skill ID, "active" or "saved"
+    delete_shared_requested = Signal(str, int)  # skill ID, sender's user ID
+    delete_requested = Signal(str, str)  # skill ID, "active" or "saved"
+    accept_changed = Signal(bool)  # whether other users may send skills
 
+    NO_TAG = "อื่นๆ"
     SECTIONS = [
         ("active", "layers", "ใช้งานอยู่", "Skill ที่ใช้งานอยู่",
          "Skill ที่ระบบใช้ตอนนี้ เปิดเฉพาะตัวที่ต้องการ และบันทึกไว้เมื่อทำงานได้ดี"),
@@ -629,6 +703,8 @@ class SkillsDialog(PopupDialog):
          "ฉบับที่บันทึกไว้ ถ้า Skill ที่ใช้งานอยู่ถูกแก้แล้วแย่ลง นำฉบับนี้กลับมาใช้ได้"),
         ("default", "restore", "เริ่มต้น", "Skill เริ่มต้น",
          "ฉบับดั้งเดิมของระบบ นำกลับมาใช้แทน Skill ที่ใช้งานอยู่ได้ทุกเมื่อ"),
+        ("shared", "users", "ที่แชร์มา", "Skill ที่แชร์มา",
+         "Skill ที่ผู้ใช้อื่นในเครื่องนี้ส่งมา จะยังไม่ทำงานจนกว่าจะกดนำมาใช้"),
     ]
 
     def __init__(self, parent=None):
@@ -642,6 +718,8 @@ class SkillsDialog(PopupDialog):
         )
         self._data: dict[str, list[dict]] = {key: [] for key, *_ in self.SECTIONS}
         self._section = 0
+        self._accepting = False
+        self._tag = ""  # the group shown; "" for all
         self.card.setContentsMargins(0, 0, 0, 0)
         outer = QHBoxLayout()
         outer.setSpacing(0)
@@ -693,7 +771,23 @@ class SkillsDialog(PopupDialog):
         self.subtitle_label = QLabel()
         self.subtitle_label.setObjectName("skillSubtitle")
         self.subtitle_label.setWordWrap(True)
-        main.addWidget(self.title_label)
+        self.accept_label = QLabel("เปิดรับ Skill")
+        self.accept_label.setObjectName("skillSubtitle")
+        self.accept_switch = ToggleSwitch()
+        self.accept_switch.setToolTip("ให้ผู้ใช้อื่นในเครื่องนี้ส่ง Skill มาให้คุณได้")
+        self.accept_switch.setAccessibleName("เปิดรับ Skill จากผู้ใช้อื่น")
+        self.accept_switch.toggled.connect(self._on_accept)
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, px(10), 0)
+        top.setSpacing(px(10))
+        top.addWidget(self.title_label, 1)
+        self.filter_button = dropdown_button()
+        self.filter_button.setToolTip("เลือกหมวดที่จะแสดง")
+        self.filter_button.clicked.connect(self._choose_tag)
+        top.addWidget(self.accept_label)
+        top.addWidget(self.accept_switch)
+        top.addWidget(self.filter_button)
+        main.addLayout(top)
         main.addSpacing(px(4))
         main.addWidget(self.subtitle_label)
         main.addSpacing(px(10))
@@ -726,10 +820,17 @@ class SkillsDialog(PopupDialog):
         outer.addLayout(main, 1)
         self._select(0)
 
-    def refresh(self, data: dict[str, list[dict]], status: str = "") -> None:
+    def refresh(
+        self, data: dict[str, list[dict]], status: str = "", accepting: bool = False
+    ) -> None:
         """data["active"]: {"id", "description", "enabled"} per skill;
-        data["saved"] and data["default"]: {"id", "description"}."""
+        data["saved"] and data["default"]: {"id", "description"}; all have "tag"; data["shared"] also has
+        "sender_id" and "sender"."""
         self._data = data
+        self._accepting = accepting
+        self.accept_switch.blockSignals(True)
+        self.accept_switch.setChecked(accepting)
+        self.accept_switch.blockSignals(False)
         for (key, *_), count in zip(self.SECTIONS, self.nav_counts):
             count.setText(str(len(data.get(key, []))))
         # Saving a skill rebuilds the list; the user stays where they were.
@@ -753,6 +854,8 @@ class SkillsDialog(PopupDialog):
         key, _, _, title, subtitle = self.SECTIONS[self._section]
         self.title_label.setText(title)
         self.subtitle_label.setText(subtitle)
+        self.accept_label.setVisible(key == "shared")
+        self.accept_switch.setVisible(key == "shared")
         # Hidden at once; deleteLater only removes them on a later event.
         for index in range(self.rows_layout.count()):
             widget = self.rows_layout.itemAt(index).widget()
@@ -760,8 +863,19 @@ class SkillsDialog(PopupDialog):
                 widget.hide()
         clear_layout(self.rows_layout)
         skills = self._data.get(key, [])
+        if self._tag not in self._tags():
+            self._tag = ""  # its last skill is gone, or this list has none
+        self.filter_button.setVisible(bool(skills))
+        set_dropdown_text(self.filter_button, self._tag or "ทุกหมวด")
+        self.filter_button.setAccessibleName(f"หมวด: {self._tag or 'ทุกหมวด'}")
+        if self._tag:
+            skills = [skill for skill in skills if (skill["tag"] or self.NO_TAG) == self._tag]
         if not skills:
-            empty = QLabel("ยังไม่มี Skill ในหมวดนี้")
+            empty = QLabel(
+                "ปิดรับอยู่ ผู้ใช้อื่นจะส่ง Skill มาให้ไม่ได้"
+                if key == "shared" and not self._accepting
+                else "ยังไม่มี Skill ในหมวดนี้"
+            )
             empty.setObjectName("skillEmpty")
             empty.setAlignment(Qt.AlignCenter)
             empty.setMinimumHeight(px(160))
@@ -769,6 +883,22 @@ class SkillsDialog(PopupDialog):
         for skill in skills:
             self.rows_layout.addWidget(self._card(key, skill))
         self.rows_layout.addStretch()
+
+    def _tags(self) -> dict[str, int]:
+        """The groups in the list shown and how many skills each has; those without one last."""
+        tags = [skill["tag"] or self.NO_TAG for skill in self._data.get(self.SECTIONS[self._section][0], [])]
+        return {tag: tags.count(tag) for tag in sorted(set(tags), key=lambda tag: (tag == self.NO_TAG, tag))}
+
+    def _choose_tag(self) -> None:
+        tags = self._tags()
+        choices = {"": f"ทุกหมวด  ({sum(tags.values())})"}
+        choices |= {tag: f"{tag}  ({count})" for tag, count in tags.items()}
+        show_choices(self.filter_button, choices, self._tag, self._show_tag)
+
+    def _show_tag(self, tag: str) -> None:
+        self._tag = tag
+        self._render()
+        self.rows_scroll.verticalScrollBar().setValue(0)
 
     def _card(self, key: str, skill: dict) -> QFrame:
         card = QFrame()
@@ -786,6 +916,11 @@ class SkillsDialog(PopupDialog):
         version = QLabel(f"V{skill['version']}")
         version.setObjectName("skillVersion")
         heading.addWidget(version)
+        if key == "shared":
+            sender = QLabel(f"จาก {skill['sender']}")
+            sender.setTextFormat(Qt.PlainText)
+            sender.setObjectName("skillVersion")
+            heading.addWidget(sender)
         heading.addStretch()
         text.addLayout(heading)
         description = QLabel(skill["description"])
@@ -809,6 +944,7 @@ class SkillsDialog(PopupDialog):
             switch.setToolTip("เปิดหรือปิด Skill นี้สำหรับคุณ")
             switch.toggled.connect(lambda value, item=skill: self._on_switch(item, value))
             layout.addWidget(save, alignment=Qt.AlignVCenter)
+            self._add_share_and_delete(layout, skill["id"], key)
             layout.addWidget(switch, alignment=Qt.AlignVCenter)
         else:
             in_use = self._version_of("active", skill["id"]) == skill["version"]
@@ -819,11 +955,46 @@ class SkillsDialog(PopupDialog):
             use.setToolTip("แทนที่ Skill ที่ใช้งานอยู่ด้วยฉบับนี้")
             use.setProperty("done", in_use)
             use.setEnabled(not in_use)
+            source = f"shared:{skill['sender_id']}" if key == "shared" else key
             use.clicked.connect(
-                lambda _c=False, item=skill["id"], source=key: self.restore_requested.emit(item, source)
+                lambda _c=False, item=skill["id"]: self.restore_requested.emit(item, source)
             )
             layout.addWidget(use, alignment=Qt.AlignVCenter)
+            if key == "saved":
+                self._add_share_and_delete(layout, skill["id"], key)
+            if key == "shared":
+                delete = self._icon_button("trash", "ลบ", "danger")
+                delete.clicked.connect(
+                    lambda _c=False: self.delete_shared_requested.emit(skill["id"], skill["sender_id"])
+                )
+                layout.addWidget(delete, alignment=Qt.AlignVCenter)
         return card
+
+    def _add_share_and_delete(self, layout: QHBoxLayout, skill_id: str, key: str) -> None:
+        pair = QHBoxLayout()
+        pair.setSpacing(px(4))
+        for icon, tip, shade, signal in (
+            ("share", "แชร์ให้ผู้ใช้อื่นในเครื่องนี้", "text", self.share_requested),
+            ("trash", "ลบ", "danger", self.delete_requested),
+        ):
+            button = self._icon_button(icon, tip, shade)
+            button.setAccessibleName(f"{tip} {skill_id}")
+            button.clicked.connect(lambda _c=False, asked=signal: asked.emit(skill_id, key))
+            pair.addWidget(button)
+        layout.addLayout(pair)
+
+    @staticmethod
+    def _icon_button(icon: str, tip: str, shade: str = "text") -> QPushButton:
+        button = QPushButton()
+        button.setObjectName("iconButton")
+        button.setAutoDefault(False)
+        button.setFixedSize(px(36), px(36))
+        button.setIconSize(QSize(px(18), px(18)))
+        button.setIcon(make_icon(icon, px(18), color(shade)))
+        button.setCursor(Qt.PointingHandCursor)
+        button.setToolTip(tip)
+        button.setAccessibleName(tip)
+        return button
 
     @staticmethod
     def _row_button(text: str, icon: str, shade: str) -> QPushButton:
@@ -842,22 +1013,204 @@ class SkillsDialog(PopupDialog):
         # Version numbers are never reused, so equal numbers mean the same files.
         return next((item["version"] for item in self._data.get(key, []) if item["id"] == skill_id), None)
 
+    def _on_accept(self, accepting: bool) -> None:
+        self._accepting = accepting
+        self.accept_changed.emit(accepting)
+        self._render()
+
     def _on_switch(self, skill: dict, enabled: bool) -> None:
         # The rows are rebuilt from _data when the section changes.
         skill["enabled"] = enabled
         self.toggled.emit(skill["id"], enabled)
 
 
-class UsersDialog(PopupDialog):
-    """The accounts on this computer, for the admin. Each other account can be deleted."""
+class PromptsDialog(PopupDialog):
+    """The user's own system prompts: one row each with a switch. Every action is the
+    app's to carry out; refresh() shows the result."""
 
+    create_requested = Signal()
+    edit_requested = Signal(int)
     delete_requested = Signal(int)
+    toggled = Signal(int, bool)
 
-    def __init__(self, users: list, parent=None):
-        super().__init__(parent, 540)
-        self.add_heading(
-            "จัดการผู้ใช้", f"มี {len(users)} บัญชีในเครื่องนี้ บัญชีแรกเป็นผู้ดูแล"
+    def __init__(self, parent=None):
+        super().__init__(parent, 760)
+        window = parent.window().size() if parent is not None else self.maximumSize()
+        self.setFixedWidth(min(self.width(), max(window.width() - px(48), px(600))))
+        self.setFixedHeight(
+            min(px(600), self.maximumHeight(), max(window.height() - px(48), px(420)))
         )
+        top = QHBoxLayout()
+        top.setSpacing(px(10))
+        title = QLabel("System Prompt")
+        title.setObjectName("skillTitle")
+        top.addWidget(title, 1)
+        create_button = QPushButton("สร้าง")
+        create_button.setObjectName("primary")
+        create_button.setAutoDefault(False)
+        create_button.clicked.connect(lambda: self.create_requested.emit())
+        top.addWidget(create_button)
+        self.card.addLayout(top)
+        self.card.addSpacing(px(6))
+        hint = QLabel("บอก AI ว่าให้ตอบแบบไหน หรือให้รู้เรื่องอะไร")
+        hint.setObjectName("skillSubtitle")
+        hint.setWordWrap(True)
+        self.card.addWidget(hint)
+        self.card.addSpacing(px(10))
+
+        self.rows_scroll = scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setObjectName("plainScroll")
+        rows = QWidget()
+        rows.setObjectName("plain")
+        self.rows_layout = QVBoxLayout(rows)
+        self.rows_layout.setContentsMargins(0, 0, px(10), 0)
+        self.rows_layout.setSpacing(0)
+        scroll.setWidget(rows)
+        self.card.addWidget(scroll, 1)
+
+        self.card.addSpacing(px(14))
+        footer = self.button_row()
+        close_button = QPushButton("ปิด")
+        close_button.setMinimumWidth(px(104))
+        close_button.clicked.connect(self.accept)
+        self.total_label = QLabel()
+        self.total_label.setObjectName("skillSubtitle")
+        footer.addWidget(self.total_label, 1)
+        footer.addWidget(close_button)
+        self.card.addLayout(footer)
+
+    def refresh(self, prompts: list, statuses: dict[int, tuple[str, bool]]) -> None:
+        """``statuses``: prompt id -> what its row says, and whether that is an error."""
+        bar = self.rows_scroll.verticalScrollBar()
+        position = bar.value()
+        for index in range(self.rows_layout.count()):
+            widget = self.rows_layout.itemAt(index).widget()
+            if widget is not None:
+                widget.hide()  # at once; deleteLater only removes it on a later event
+        clear_layout(self.rows_layout)
+        if not prompts:
+            empty = QLabel("ยังไม่มี System Prompt\nกดสร้างเพื่อเขียนอันแรก")
+            empty.setObjectName("skillEmpty")
+            empty.setAlignment(Qt.AlignCenter)
+            empty.setMinimumHeight(px(200))
+            self.rows_layout.addWidget(empty)
+        total = sum(len(prompt.text) for prompt in prompts if prompt.enabled)
+        self.total_label.setText(f"เปิดอยู่ {total} / {TOTAL_CHARS} ตัวอักษร")
+        for prompt in prompts:
+            self.rows_layout.addWidget(self._row(prompt, *statuses.get(prompt.id, ("", False))))
+        self.rows_layout.addStretch()
+        QTimer.singleShot(0, lambda: bar.setValue(min(position, bar.maximum())))
+
+    def _row(self, prompt, status: str, error: bool) -> QFrame:
+        row = QFrame()
+        row.setObjectName("skillRow")
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, px(14), 0, px(14))
+        layout.setSpacing(px(8))
+        name = ElidedLabel(prompt.name)
+        name.setObjectName("skillName")
+        layout.addWidget(name, 1)
+        status_label = QLabel(status)
+        status_label.setObjectName("skillStatus")
+        status_label.setProperty("error", error)
+        layout.addWidget(status_label)
+        layout.addSpacing(px(8))
+        for icon, tip, signal in (
+            ("edit", "แก้ไข", self.edit_requested),
+            ("trash", "ลบ", self.delete_requested),
+        ):
+            button = SkillsDialog._icon_button(icon, tip, "danger" if icon == "trash" else "text")
+            button.setAccessibleName(f"{tip} {prompt.name}")
+            button.clicked.connect(lambda _c=False, asked=signal: asked.emit(prompt.id))
+            layout.addWidget(button, alignment=Qt.AlignVCenter)
+        switch = ToggleSwitch()
+        switch.setChecked(prompt.enabled)
+        switch.setToolTip("เปิดหรือปิด")
+        switch.setAccessibleName(f"เปิดหรือปิด {prompt.name}")
+        # Later, because the answer rebuilds the rows, this switch among them.
+        switch.toggled.connect(
+            lambda value: QTimer.singleShot(0, lambda: self.toggled.emit(prompt.id, value))
+        )
+        layout.addSpacing(px(8))
+        layout.addWidget(switch, alignment=Qt.AlignVCenter)
+        return row
+
+
+class PromptEditDialog(PopupDialog):
+    """A prompt's name and text. ``submitted`` lets the app save it, then accept() or show_error()."""
+
+    submitted = Signal(str, str)
+
+    def __init__(self, title: str, name: str, text: str, parent=None):
+        super().__init__(parent, 560)
+        self.add_heading(title, "")
+        self.name_input = QLineEdit(name)
+        self.name_input.setMaxLength(NAME_CHARS)
+        self.text_input = QPlainTextEdit(text)
+        self.text_input.setObjectName("promptText")
+        self.text_input.setTabChangesFocus(True)
+        self.text_input.setFixedHeight(px(190))
+        self.count_label = QLabel()
+        self.count_label.setObjectName("skillVersion")
+        for label, field in (("ชื่อ", self.name_input), ("Prompt", self.text_input)):
+            head = QHBoxLayout()
+            caption = QLabel(label)
+            caption.setObjectName("fieldLabel")
+            head.addWidget(caption, 1)
+            if field is self.text_input:
+                head.addWidget(self.count_label)
+            self.card.addLayout(head)
+            self.card.addSpacing(px(6))
+            self.card.addWidget(field)
+            self.card.addSpacing(px(14 if field is self.name_input else 6))
+        self.error = QLabel()
+        self.error.setObjectName("error")
+        self.error.setWordWrap(True)
+        self.card.addWidget(self.error)
+        self.card.addSpacing(px(8))
+        buttons = self.button_row()
+        cancel = QPushButton("ยกเลิก")
+        cancel.setAutoDefault(False)
+        cancel.clicked.connect(self.reject)
+        self.save_button = QPushButton("บันทึก")
+        self.save_button.setObjectName("primary")
+        self.save_button.setDefault(True)
+        self.save_button.clicked.connect(
+            lambda: self.submitted.emit(self.name_input.text(), self.text_input.toPlainText())
+        )
+        buttons.addStretch()
+        for button in (cancel, self.save_button):
+            button.setMinimumWidth(px(104))
+            buttons.addWidget(button)
+        self.card.addLayout(buttons)
+        self.name_input.textChanged.connect(self._changed)
+        self.text_input.textChanged.connect(self._changed)
+        self._changed()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.name_input.setFocus(Qt.OtherFocusReason)
+
+    def _changed(self) -> None:
+        length = len(self.text_input.toPlainText().strip())
+        too_long = length > TEXT_CHARS
+        self.count_label.setText(f"{length} / {TEXT_CHARS}")
+        self.error.setText(f"ยาวเกินไป {length - TEXT_CHARS} ตัวอักษร" if too_long else "")
+        self.save_button.setEnabled(bool(self.name_input.text().strip()) and 0 < length and not too_long)
+
+    def show_error(self, message: str) -> None:
+        self.error.setText(message)
+
+
+class UserListDialog(PopupDialog):
+    """One row for each account given, made by _row()."""
+
+    def __init__(self, title: str, hint: str, users: list, parent=None):
+        super().__init__(parent, 540)
+        self.add_heading(title, hint)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -869,7 +1222,7 @@ class UsersDialog(PopupDialog):
         rows_layout.setContentsMargins(0, 0, px(10), 0)
         rows_layout.setSpacing(0)
         for index, user in enumerate(users):
-            rows_layout.addWidget(self._row(user, admin=index == 0))
+            rows_layout.addWidget(self._row(index, user))
         rows_layout.addStretch()
         scroll.setWidget(rows)
         self.rows, self.rows_scroll = rows, scroll
@@ -894,7 +1247,7 @@ class UsersDialog(PopupDialog):
         self.rows_scroll.setFixedHeight(min(height, px(370), self.maximumHeight() // 2))
         super().showEvent(event)
 
-    def _row(self, user, admin: bool) -> QFrame:
+    def _row(self, index: int, user) -> QFrame:
         row = QFrame()
         row.setObjectName("skillRow")
         layout = QHBoxLayout(row)
@@ -903,7 +1256,56 @@ class UsersDialog(PopupDialog):
         name = QLabel(user.username)
         name.setObjectName("skillName")
         layout.addWidget(name, 1)
-        if admin:
+        self._fill_row(layout, index, user)
+        return row
+
+
+class ShareSkillDialog(UserListDialog):
+    """The other accounts, each with a button that sends them the skill."""
+
+    send_requested = Signal(int)
+
+    def __init__(self, skill_id: str, which: str, users: list, parent=None):
+        self.buttons: dict[int, QPushButton] = {}
+        self.notes: dict[int, QLabel] = {}
+        super().__init__(
+            f"แชร์ {skill_id}", f"ส่งสำเนาฉบับที่คุณ{which} ผู้รับเลือกเองว่าจะใช้หรือไม่",
+            users, parent
+        )
+
+    def _fill_row(self, layout: QHBoxLayout, index: int, user) -> None:
+        del index
+        note = self.notes[user.id] = QLabel()
+        note.setObjectName("skillStatus")
+        layout.addWidget(note, alignment=Qt.AlignVCenter)
+        send = self.buttons[user.id] = SkillsDialog._row_button("ส่ง", "share", color("text"))
+        send.clicked.connect(lambda _c=False: self.send_requested.emit(user.id))
+        layout.addWidget(send, alignment=Qt.AlignVCenter)
+
+    def show_closed(self, user_id: int) -> None:
+        """This user does not take skills from others."""
+        self.notes[user_id].setObjectName("skillSubtitle")
+        self.show_result(user_id, "ปิดรับ Skill อยู่")
+
+    def show_result(self, user_id: int, text: str, error: bool = False) -> None:
+        self.notes[user_id].setText(text)
+        self.notes[user_id].setProperty("error", error)
+        restyle(self.notes[user_id])
+        self.buttons[user_id].setVisible(error)
+
+
+class UsersDialog(UserListDialog):
+    """The accounts on this computer, for the admin. Each other account can be deleted."""
+
+    delete_requested = Signal(int)
+
+    def __init__(self, users: list, parent=None):
+        super().__init__(
+            "จัดการผู้ใช้", f"มี {len(users)} บัญชีในเครื่องนี้ บัญชีแรกเป็นผู้ดูแล", users, parent
+        )
+
+    def _fill_row(self, layout: QHBoxLayout, index: int, user) -> None:
+        if index == 0:
             label = QLabel("ผู้ดูแล (คุณ)")
             label.setObjectName("skillStatus")
             layout.addWidget(label, alignment=Qt.AlignVCenter)
@@ -912,7 +1314,6 @@ class UsersDialog(PopupDialog):
             delete.setToolTip(f"ลบบัญชี {user.username}")
             delete.clicked.connect(lambda _c=False: self.delete_requested.emit(user.id))
             layout.addWidget(delete, alignment=Qt.AlignVCenter)
-        return row
 
 
 class MainWindow(QMainWindow):
@@ -967,11 +1368,20 @@ class MainWindow(QMainWindow):
         set_scale(scale)
         self.setStyleSheet(build_style())
         # Everything in the sidebar fits; never more than a small projector has.
-        screen = self.screen().availableSize()
-        self.setMinimumSize(min(px(760), screen.width()), min(px(560), screen.height() - px(40)))
+        self.fit_minimum()
         self.login.apply_scale()
         self.chat.apply_scale()
         self.lock.apply_scale()
+
+    def fit_minimum(self) -> None:
+        """How small the window may get: never smaller than an open popup."""
+        screen = self.screen().availableSize()
+        width, height = min(px(760), screen.width()), min(px(560), screen.height() - px(40))
+        for popup in self.findChildren(PopupDialog):
+            if popup.isVisible():
+                width = max(width, popup.width() + px(24))
+                height = max(height, popup.height() + px(24))
+        self.setMinimumSize(width, height)
 
     def show_login(self) -> None:
         self.stack.setCurrentWidget(self.login)
@@ -991,6 +1401,13 @@ class MainWindow(QMainWindow):
         for dialog in reversed(self.findChildren(PopupDialog)):
             if dialog.isVisible() and not isinstance(dialog, LoadingDialog):
                 dialog.done(0)
+
+    def show_closing(self) -> bool:
+        """Say on the loading popups that the app closes after them; False when none is open."""
+        loading = [d for d in self.findChildren(LoadingDialog) if d.isVisible()]
+        for dialog in loading:
+            dialog.update_message("กำลังปิดโปรแกรม...")
+        return bool(loading)
 
     def show_profile_menu(self, anchor, callbacks: dict[str, Callable]) -> None:
         menu = QMenu(self)
@@ -1039,6 +1456,7 @@ class MainWindow(QMainWindow):
 
     def finish_close(self) -> None:
         self._allow_close = True
+        self.close_popups()
         self.close()
 
 

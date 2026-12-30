@@ -156,7 +156,7 @@ after Chat).
 
 Files:
 
-- `skill.json`: `{"type": "action", "description": "...", "summary": "...", "examples": [...]}`
+- `skill.json`: `{"type": "action", "description": "...", "summary": "...", "tag": "...", "examples": [...]}`
 - `action.py`: does the work and prints one line of spoken Thai, such as
   `ปิดหน้าจอแล้วครับ`. Exit with an error if it fails; the system then says
   that the command failed. It must finish within 30 seconds (90 seconds when
@@ -169,7 +169,7 @@ song name.
 
 Files:
 
-- `skill.json`: `{"description": "...", "summary": "...", "examples": [...]}`, plus `"uses"`
+- `skill.json`: `{"description": "...", "summary": "...", "tag": "...", "examples": [...]}`, plus `"uses"`
   when needed.
 - `skill.md`: instructions for the Worker.
 - `server.py`: an MCP server with the tools. Copy the structure of an
@@ -221,6 +221,9 @@ examples fit best. These are the most important text in the skill.
   when another skill is close, what it is not for:
   `"Gets the forecast: weather, rain, temperature, umbrella."`
   `"Opens or closes a website by name: YouTube, Gmail (email inbox), Facebook. Not for playing a named song or clip."`
+- `tag`: the group the skill page lists the skill under. Use the `tag` of an existing
+  skill in `skills/` when one fits; only when none does, write a new general one in one or
+  two Thai words. Keep the tag of a skill you change.
 - `summary`: a few Thai words the user sees on the skill page, such as
   `"ดูพยากรณ์อากาศ"` or `"เปิดและปิดโปรแกรม"`. Chat does not read it.
 - `examples`: 4–8 short Thai requests, the bare words people use, such as
@@ -302,7 +305,7 @@ Test, but only in ways the user cannot notice:
 - The required files for the skill's kind exist.
 - Leave `"version"` in `skill.json` as it is; the system raises it when it installs your change.
 - `skill.json` is valid JSON with a short English `description`, a short
-  Thai `summary`, and 4–8 Thai `examples`.
+  Thai `summary`, a `tag`, and 4–8 Thai `examples`.
 - Every tool name in `skill.md` matches `server.py`.
 - Every spoken answer is Thai and ends with ครับ.
 - Test files are deleted.

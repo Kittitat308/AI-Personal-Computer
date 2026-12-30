@@ -4,6 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QEvent,
+    QPoint,
     QPointF,
     QRectF,
     QSize,
@@ -167,6 +168,23 @@ def make_icon(kind: str, size: int = 28, color: str = "#ededed") -> QIcon:
         painter.drawRoundedRect(QRectF(7 * scale, 7 * scale, 14 * scale, 18 * scale), 2, 2)
         painter.drawLine(QPointF(12 * scale, 12 * scale), QPointF(12 * scale, 20 * scale))
         painter.drawLine(QPointF(16 * scale, 12 * scale), QPointF(16 * scale, 20 * scale))
+    elif kind == "edit":
+        painter.drawPolygon([
+            QPointF(4 * scale, 24 * scale), QPointF(5.5 * scale, 18 * scale),
+            QPointF(19 * scale, 4.5 * scale), QPointF(23.5 * scale, 9 * scale),
+            QPointF(10 * scale, 22.5 * scale),
+        ])
+        painter.drawLine(QPointF(16 * scale, 7.5 * scale), QPointF(20.5 * scale, 12 * scale))
+    elif kind == "share":
+        painter.drawLine(QPointF(14 * scale, 17 * scale), QPointF(14 * scale, 4 * scale))
+        painter.drawPolyline([QPointF(9 * scale, 9 * scale), QPointF(14 * scale, 4 * scale),
+                              QPointF(19 * scale, 9 * scale)])
+        painter.drawPolyline([QPointF(8 * scale, 13 * scale), QPointF(5 * scale, 13 * scale),
+                              QPointF(5 * scale, 24 * scale), QPointF(23 * scale, 24 * scale),
+                              QPointF(23 * scale, 13 * scale), QPointF(20 * scale, 13 * scale)])
+    elif kind == "chevron_down":
+        painter.drawPolyline([QPointF(7 * scale, 11 * scale), QPointF(14 * scale, 18 * scale),
+                              QPointF(21 * scale, 11 * scale)])
     elif kind == "close":
         painter.drawLine(QPointF(6 * scale, 6 * scale), QPointF(22 * scale, 22 * scale))
         painter.drawLine(QPointF(22 * scale, 6 * scale), QPointF(6 * scale, 22 * scale))
@@ -262,6 +280,21 @@ class MessageInput(QPlainTextEdit):
             self.submit_requested.emit()
             return
         super().keyPressEvent(event)
+
+
+class ElidedLabel(QLabel):
+    """One line that ends in … when it does not fit."""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
+        self.full_text = " ".join(text.split())
+        self.setText(self.full_text)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.setText(self.fontMetrics().elidedText(self.full_text, Qt.ElideRight, self.width()))
 
 
 class ToggleSwitch(QAbstractButton):

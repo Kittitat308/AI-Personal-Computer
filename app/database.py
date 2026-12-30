@@ -10,6 +10,8 @@ import numpy as np
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 
+from core import user_prompts
+
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,15 @@ class DeviceSettings:
     tts_enabled: bool
     claude_enabled: bool = False
     text_size: int = 0  # 0 normal, 1 large, 2 very large
+    accept_shared: bool = False  # other users may send this one skills
+
+
+@dataclass(frozen=True)
+class UserPrompt:
+    id: int
+    name: str
+    text: str
+    enabled: bool
 
 
 USERNAME_PATTERN = re.compile(r"^[a-z][a-z0-9]{0,31}$")
@@ -130,6 +141,19 @@ class Database:
                     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
 
+                -- What each user wrote for the AI to follow or know.
+                CREATE TABLE IF NOT EXISTS user_prompts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_user_prompts_user_id
+                    ON user_prompts(user_id);
+
                 -- AI choices and API keys from when other AIs could be picked.
                 DROP TABLE IF EXISTS ai_settings;
                 DROP TABLE IF EXISTS ai_api_keys;
@@ -149,6 +173,11 @@ class Database:
                 connection.execute(
                     "ALTER TABLE device_settings ADD COLUMN text_size INTEGER NOT NULL "
                     "DEFAULT 0 CHECK (text_size IN (0, 1, 2))"
+                )
+            if "accept_shared" not in device_columns:
+                connection.execute(
+                    "ALTER TABLE device_settings ADD COLUMN accept_shared INTEGER NOT NULL "
+                    "DEFAULT 0 CHECK (accept_shared IN (0, 1))"
                 )
 
     @staticmethod
@@ -250,7 +279,7 @@ class Database:
             row = connection.execute(
                 """
                 SELECT user_id, microphone_enabled, camera_enabled, tts_enabled,
-                       claude_enabled, text_size
+                       claude_enabled, text_size, accept_shared
                 FROM device_settings
                 WHERE user_id = ?
                 """,
@@ -265,7 +294,15 @@ class Database:
             tts_enabled=bool(row["tts_enabled"]),
             claude_enabled=bool(row["claude_enabled"]),
             text_size=int(row["text_size"]),
+            accept_shared=bool(row["accept_shared"]),
         )
+
+    def set_accept_shared(self, user_id: int, accept: bool) -> None:
+        with self._lock, self._connection() as connection:
+            connection.execute(
+                "UPDATE device_settings SET accept_shared = ? WHERE user_id = ?",
+                (int(accept), user_id),
+            )
 
     def set_text_size(self, user_id: int, size: int) -> None:
         with self._lock, self._connection() as connection:
@@ -305,6 +342,64 @@ class Database:
                 ON CONFLICT(user_id, skill_id) DO UPDATE SET enabled = excluded.enabled
                 """,
                 (user_id, skill_id, int(enabled)),
+            )
+
+    def list_prompts(self, user_id: int) -> list[UserPrompt]:
+        with self._lock, self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id, name, text, enabled FROM user_prompts WHERE user_id = ? ORDER BY id",
+                (user_id,),
+            ).fetchall()
+        return [
+            UserPrompt(int(row["id"]), str(row["name"]), str(row["text"]), bool(row["enabled"]))
+            for row in rows
+        ]
+
+    def save_prompt(self, user_id: int, prompt_id: int | None, name: str, text: str) -> None:
+        """A new prompt (off) when ``prompt_id`` is None, otherwise the changed one."""
+        name, text = user_prompts.check(name, text)
+        with self._lock, self._connection() as connection:
+            same_name = connection.execute(
+                "SELECT 1 FROM user_prompts WHERE user_id = ? AND name = ? AND id IS NOT ?",
+                (user_id, name, prompt_id),
+            ).fetchone()
+            if same_name is not None:
+                raise ValueError("มีชื่อนี้อยู่แล้ว กรุณาใช้ชื่ออื่น")
+            if prompt_id is None:
+                connection.execute(
+                    "INSERT INTO user_prompts(user_id, name, text) VALUES (?, ?, ?)",
+                    (user_id, name, text),
+                )
+            else:
+                connection.execute(
+                    "UPDATE user_prompts SET name = ?, text = ? WHERE id = ? AND user_id = ?",
+                    (name, text, prompt_id, user_id),
+                )
+                self._check_prompts_total(connection, user_id)
+
+    def set_prompt_enabled(self, user_id: int, prompt_id: int, enabled: bool) -> None:
+        with self._lock, self._connection() as connection:
+            connection.execute(
+                "UPDATE user_prompts SET enabled = ? WHERE id = ? AND user_id = ?",
+                (int(enabled), prompt_id, user_id),
+            )
+            if enabled:
+                self._check_prompts_total(connection, user_id)
+
+    @staticmethod
+    def _check_prompts_total(connection: sqlite3.Connection, user_id: int) -> None:
+        """Undoes the change (by raising inside its transaction) when too much would be on."""
+        total = connection.execute(
+            "SELECT COALESCE(SUM(LENGTH(text)), 0) FROM user_prompts WHERE user_id = ? AND enabled = 1",
+            (user_id,),
+        ).fetchone()[0]
+        if total > user_prompts.TOTAL_CHARS:
+            raise ValueError(f"ที่เปิดอยู่รวมกันเกิน {user_prompts.TOTAL_CHARS} ตัวอักษร")
+
+    def delete_prompt(self, user_id: int, prompt_id: int) -> None:
+        with self._lock, self._connection() as connection:
+            connection.execute(
+                "DELETE FROM user_prompts WHERE id = ? AND user_id = ?", (prompt_id, user_id)
             )
 
     def authenticate(self, username: str, password: str) -> User | None:

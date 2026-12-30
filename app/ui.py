@@ -20,7 +20,17 @@ from app.ui_dialogs import (
     NoticeDialog,
     RecoveryCodeDialog,
 )
-from app.ui_pages import ChatPage, MainWindow, SkillsDialog, UsersDialog, numpy_to_pixmap
+from app.ui_pages import (
+    ChatPage,
+    MainWindow,
+    PromptEditDialog,
+    PromptsDialog,
+    ShareSkillDialog,
+    SkillsDialog,
+    UseSharedDialog,
+    UsersDialog,
+    numpy_to_pixmap,
+)
 
 __all__ = [
     "CameraView",
@@ -36,9 +46,13 @@ __all__ = [
     "MessageInput",
     "NoticeDialog",
     "ProfileButton",
+    "PromptEditDialog",
+    "PromptsDialog",
+    "ShareSkillDialog",
     "RecoveryCodeDialog",
     "SkillsDialog",
     "ToggleSwitch",
+    "UseSharedDialog",
     "UsersDialog",
     "clear_layout",
     "make_icon",

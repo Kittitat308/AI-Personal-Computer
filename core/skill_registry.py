@@ -32,11 +32,14 @@ SKILL_ACTION_FILE = "action.py"
 ACTION_TIMEOUT_SECONDS = 30
 # Starting a service such as the browser from cold can take most of a minute.
 ACTION_WITH_SERVICES_TIMEOUT_SECONDS = 90
+TAG_CHARS = 24
 SKILL_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 # Seconds a tool call may take. A tool that hangs (a page that never loads, a sign-in tab
 # closed without an answer) then fails on its own instead of holding up the whole system.
 # Longer than the Google sign-in limit, so that one can finish first.
 TOOL_TIMEOUT_SECONDS = 180
+# In a folder of shared skills: the name of the account that sent them.
+SENDER_FILE = "sender.txt"
 # A service folder holds these files; its folder name is the service name.
 SERVICE_MANIFEST_FILE = "service.json"
 # How a skill uses the service, for whoever writes skills (such as Claude).
@@ -50,8 +53,16 @@ class SkillFolders:
     active: Path
     saved: Path | None
 
+    @property
+    def shared(self) -> Path:
+        """Copies other accounts sent, in a folder per sender. Never used from there."""
+        return self.active.parent / "shared_skills"
+
     def root(self, source: str) -> Path | None:
-        return {"saved": self.saved, "default": DEFAULT_SKILL_DIR}[source]
+        """``source``: "active", "saved", "default" or "shared:<sender's user ID>"."""
+        if source.startswith("shared:"):
+            return self.shared / str(int(source.removeprefix("shared:")))
+        return {"active": self.active, "saved": self.saved, "default": DEFAULT_SKILL_DIR}[source]
 
 
 # Nobody signed in: the system's own skills, which are only read.
@@ -101,6 +112,8 @@ class SkillDefinition:
     version: int = 1
     # A few Thai words for the skill page (skill.json "summary"); Chat never reads it.
     summary: str = ""
+    # The group the skill page filters by (skill.json "tag"); Chat never reads it.
+    tag: str = ""
 
     @property
     def instructions(self) -> str:
@@ -323,6 +336,7 @@ def scan_skills(root: Path = DEFAULT_SKILL_DIR) -> dict[str, SkillDefinition]:
             examples=tuple(item.strip() for item in data.get("examples", []) if isinstance(item, str) and item.strip()),
             version=_manifest_version(data),
             summary=data.get("summary", "").strip() if isinstance(data.get("summary"), str) else "",
+            tag=" ".join(data["tag"].split())[:TAG_CHARS] if isinstance(data.get("tag"), str) else "",
         )
     return definitions
 
@@ -345,27 +359,52 @@ def _copy(source: Path, target: Path, home: Path) -> None:
         shutil.rmtree(unfinished, ignore_errors=True)
 
 
+def _contents(directory: Path) -> dict[str, Any]:
+    """The skill's files, without its version number and group, which each account has its
+    own of: what tells two copies apart."""
+    contents: dict[str, Any] = {}
+    for path in directory.rglob("*"):
+        name = path.relative_to(directory).as_posix()
+        if path.is_file() and "__pycache__" not in name:
+            contents[name] = path.read_bytes()
+    manifest = json.loads(contents[SKILL_MANIFEST_FILE].decode("utf-8"))
+    manifest.pop("version", None)
+    manifest.pop("tag", None)
+    contents[SKILL_MANIFEST_FILE] = manifest
+    return contents
+
+
 def _manifest_version(data) -> int:
     version = data.get("version", 1) if isinstance(data, dict) else 1
     return version if isinstance(version, int) and not isinstance(version, bool) and version >= 1 else 1
 
 
-def stamp_next_version(skill_id: str, directory: Path, folders: SkillFolders) -> int:
-    """Give a changed skill (in ``directory``) a number no copy the account can use has,
-    so for that account a version number always means one set of files."""
+def _next_version(skill_id: str, folders: SkillFolders) -> int:
+    """A number no copy of the skill the account can use has (1 when there is none), so for
+    that account a version number always means one set of files."""
     numbers = [0]
-    for root in (folders.active, folders.saved, DEFAULT_SKILL_DIR):
+    shared = [root for root in folders.shared.glob("*") if root.is_dir()]
+    for root in (folders.active, folders.saved, DEFAULT_SKILL_DIR, *shared):
         manifest = root / skill_id / SKILL_MANIFEST_FILE
         if manifest.is_file():
             try:
                 numbers.append(_manifest_version(json.loads(manifest.read_text(encoding="utf-8"))))
             except (OSError, ValueError):
                 pass
+    return max(numbers) + 1
+
+
+def _write_manifest(directory: Path, **values) -> None:
     manifest = directory / SKILL_MANIFEST_FILE
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    data["version"] = max(numbers) + 1
+    data = json.loads(manifest.read_text(encoding="utf-8")) | values
     manifest.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return data["version"]
+
+
+def stamp_next_version(skill_id: str, directory: Path, folders: SkillFolders) -> int:
+    """Number a changed skill (in ``directory``) before it is installed for the account."""
+    version = _next_version(skill_id, folders)
+    _write_manifest(directory, version=version)
+    return version
 
 
 class SkillRegistry:
@@ -562,6 +601,62 @@ class SkillRegistry:
             raise ValueError(f"ไม่มี Skill ชื่อ {skill_id}")
         _copy(source, self.folders.saved / skill_id, self.folders.saved.parent)
 
+    def share_skill(
+        self, skill_id: str, version: str, sender_id: int, sender: str, receiver_id: int
+    ) -> None:
+        """Send a copy of the account's "active" or "saved" ``version`` of a skill to another
+        account, which decides whether to use it. It replaces what the same sender sent of
+        this skill before."""
+        if self.folders.saved is None or not SKILL_ID_PATTERN.match(skill_id):
+            raise ValueError(f"ไม่มี Skill ชื่อ {skill_id}")
+        source = self.folders.root(version) / skill_id
+        if not source.is_dir():
+            raise ValueError(f"ไม่มี Skill ชื่อ {skill_id}")
+        receiver = account_folders(receiver_id)
+        used = receiver.active / skill_id
+        if (used / SKILL_MANIFEST_FILE).is_file() and _contents(used) == _contents(source):
+            raise ValueError("ใช้ฉบับนี้อยู่แล้ว")
+        root = receiver.root(f"shared:{sender_id}")
+        number = _next_version(skill_id, receiver)  # counted from the receiver's own copies
+        _copy(source, root / skill_id, receiver.active.parent)
+        _write_manifest(root / skill_id, version=number)
+        # For when the sender's account is deleted later.
+        (root / SENDER_FILE).write_text(sender, encoding="utf-8")
+
+    def shared_skills(self) -> dict[int, tuple[str, dict[str, SkillDefinition]]]:
+        """What others sent this account: sender's user ID -> (name then, the skills)."""
+        found = {}
+        if self.folders.saved is None:
+            return found
+        for root in sorted(self.folders.shared.glob("*")):
+            if root.name.isdecimal() and (skills := scan_skills(root)):
+                name = root / SENDER_FILE
+                found[int(root.name)] = (
+                    name.read_text(encoding="utf-8") if name.is_file() else "?", skills
+                )
+        return found
+
+    def own_tag(self, skill_id: str) -> str | None:
+        """The group the account already has this skill under; None when it has no copy."""
+        for source in ("active", "saved", "default"):
+            if (skill := self.versions(source).get(skill_id)) is not None:
+                return skill.tag
+        return None
+
+    def set_shared_tag(self, skill_id: str, source: str, tag: str) -> None:
+        """Put a skill that was sent under one of this account's own groups, before it is used."""
+        root = self.folders.root(source)
+        if not source.startswith("shared:") or not SKILL_ID_PATTERN.match(skill_id) \
+                or not (root / skill_id).is_dir():
+            raise ValueError(f"ไม่มี Skill ชื่อ {skill_id}")
+        _write_manifest(root / skill_id, tag=tag)
+
+    def delete_shared(self, skill_id: str, sender_id: int) -> None:
+        """Remove what was sent; a copy already in use stays."""
+        if self.folders.saved is None or not SKILL_ID_PATTERN.match(skill_id):
+            raise ValueError(f"ไม่มี Skill ชื่อ {skill_id}")
+        shutil.rmtree(self.folders.root(f"shared:{sender_id}") / skill_id)
+
     async def install_skill(self, skill_id: str, source: Path, folders: SkillFolders) -> None:
         """Put a version of a skill into use for the account that owns ``folders``, replacing
         the one there. Someone else may be signed in by now; their skills stay as they are.
@@ -572,16 +667,35 @@ class SkillRegistry:
         """
         if folders.saved is None:
             raise ValueError("ต้องเข้าสู่ระบบก่อน")  # the system's own skills never change
-        if folders == self.folders:
-            runtime = self.runtimes.pop(skill_id, None)
-            if runtime is not None:
-                await runtime.close()
+        await self._stop_server(skill_id, folders)
         if not folders.active.is_dir():
             raise ValueError("บัญชีนี้ถูกลบแล้ว")
         _copy(source, folders.active / skill_id, folders.active.parent)
 
+    async def _stop_server(self, skill_id: str, folders: SkillFolders) -> None:
+        """Only the signed-in account's skills have a server running."""
+        if folders == self.folders:
+            runtime = self.runtimes.pop(skill_id, None)
+            if runtime is not None:
+                await runtime.close()
+
+    async def delete_skill(self, skill_id: str, version: str, folders: SkillFolders) -> None:
+        """Remove the account's "active" or "saved" ``version``; the other one stays."""
+        if folders.saved is None or version not in ("active", "saved") \
+                or not SKILL_ID_PATTERN.match(skill_id) \
+                or not (folders.root(version) / skill_id).is_dir():
+            raise ValueError(f"ไม่มี Skill ชื่อ {skill_id}")
+        if version == "active":
+            await self._stop_server(skill_id, folders)
+        # Moved away first, so a file still in use cannot leave half a skill behind.
+        removed = folders.active.parent / "removed"
+        shutil.rmtree(removed, ignore_errors=True)
+        (folders.root(version) / skill_id).rename(removed)
+        shutil.rmtree(removed, ignore_errors=True)
+
     async def restore_skill(self, skill_id: str, source: str, folders: SkillFolders) -> None:
-        """Put back the account's saved version ("saved") or the system's own ("default")."""
+        """Put the account's saved version, the system's own or a shared one into use
+        (``source`` as in SkillFolders.root)."""
         root = folders.root(source)
         if root is None or not SKILL_ID_PATTERN.match(skill_id) or not (root / skill_id).is_dir():
             raise ValueError(f"ไม่มี Skill {skill_id} ให้คืนค่า")

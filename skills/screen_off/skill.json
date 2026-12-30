@@ -2,6 +2,7 @@
   "type": "action",
   "description": "Turns the display (monitor screen) off and locks it. Only for turning the screen off: no skill turns the screen on, so a request to turn it on is conversation.",
   "summary": "ปิดหน้าจอ",
+  "tag": "หน้าจอ",
   "examples": [
     "ปิดหน้าจอ",
     "ปิดจอ",

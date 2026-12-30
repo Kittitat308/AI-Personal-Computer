@@ -6,3 +6,4 @@ class GUIController(AIController):
         await self.registry.set_active_user(user_id)
         # One user's conversation (and the emails it read) must never reach the next.
         await self.forget_conversation()
+        self.local_ai.notes = ""  # until use_prompts() gives the new user's own

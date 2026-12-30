@@ -6,6 +6,7 @@ from app.application_accounts import AccountMixin
 from app.application_chat import ChatMixin
 from app.application_lifecycle import LifecycleMixin
 from app.application_lock import LockMixin
+from app.application_prompts import PromptsMixin
 from app.application_voice import VoiceDeviceMixin
 
 
@@ -22,6 +23,7 @@ class DesktopApplication(
     LockMixin,
     AccountMixin,
     ChatMixin,
+    PromptsMixin,
     VoiceDeviceMixin,
 ):
     def __init__(self, project_root: Path):
@@ -39,6 +41,11 @@ class DesktopApplication(
         # it is one of the system's own skills.
         self.skill_choices: dict[str, bool] = {}
         self.skills_dialog: SkillsDialog | None = None
+        self.prompts_dialog: PromptsDialog | None = None
+        self.prompts_task: asyncio.Task | None = None
+        self.prompts_lock = asyncio.Lock()
+        self.prompts_reading: set[int] = set()  # changed, and the AI has not read it yet
+        self.prompts_failed: set[int] = set()
         self.controller.skill_enabled = self._skill_enabled
         self.stt = GUISTTService()
         self.stt_ready = False
@@ -130,3 +137,4 @@ class DesktopApplication(
         self.window.chat.stop_requested.connect(self.stop_current_operation)
         self.window.chat.report_requested.connect(self.report_last_turn)
         self.window.chat.skills_requested.connect(self.open_skills)
+        self.window.chat.prompts_requested.connect(self.open_prompts)

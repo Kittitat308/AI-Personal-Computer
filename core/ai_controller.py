@@ -1,6 +1,8 @@
 import asyncio
+from pathlib import Path
 from typing import Callable
 
+from core import user_prompts
 from core.config import LOCAL_MODEL
 from core.litert_ai import LiteRTAI
 from core.schemas import validate_chat_result, validate_task, validate_worker_result
@@ -83,6 +85,16 @@ class AIController:
         result = validate_worker_result(result)
         self.local_ai.remember(message, task["skill_id"], worker_steps, result["response"])
         return {**result, **record}
+
+    async def use_prompts(self, texts: list[str]) -> None:
+        """The texts of the signed-in user's own system prompts that are on. prepare_skills()
+        or the next request makes the AI read them."""
+        user_env = self.registry.user_env
+        await asyncio.to_thread(
+            user_prompts.write_websites, Path(user_env["AIPC_USER_DATA_DIR"]), texts
+        )
+        if self.registry.user_env is user_env:  # nobody else signed in meanwhile
+            self.local_ai.notes = user_prompts.notes(texts)
 
     async def forget_conversation(self) -> None:
         """Another user signed in (or nobody is): nothing of the last conversation may carry over."""

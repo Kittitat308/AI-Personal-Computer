@@ -38,12 +38,14 @@ from core.config import (
     RAW_DATA_SKILLS,
     WORKER_HISTORY_TURNS,
 )
+from core.user_prompts import CHAT_RULES, WORKER_RULES
 
 ToolCallback = Callable[[Any, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 MAX_ROUNDS = 6
 Q = '<|"|>'  # Gemma's string quote inside tool calls
 USER_PART = "<|turn>user\n{text}<turn|>\n<|turn>model\n"
+TURN_END = "<turn|>\n"
 CHAT_PREFIX = '{"skill_id":'
 # One read over 1024 tokens keeps about 0.55 GB more memory for good, so long
 # text is read in parts under this many tokens.
@@ -209,12 +211,21 @@ class LiteRTAI:
         self.chat_base_prompt = (PROMPT_DIR / "chat.md").read_text(encoding="utf-8").strip()
         self.worker_prompt = (PROMPT_DIR / "worker.md").read_text(encoding="utf-8").strip()
         self.skills: dict[str, str] = {}
+        self.examples: dict[str, tuple[str, ...]] = {}
+        self.notes = ""  # the user's own system prompts that are on
         self.chat_base = None
-        self.chat_built = None  # the skills and examples chat_base was made from
+        self.chat_built = None  # the skills, examples and notes chat_base was made from
+        self.user_changed = False  # chat_base may still hold the last user's notes
         self.chat_draft: dict[str, Any] | None = None  # its replacement, while it is being read
+        # Chat's prompt up to the user's notes, which come last: switching a note on or off
+        # reads only the notes into a copy of this, not everything again.
+        self.chat_plain: dict[str, Any] | None = None
         self.choice_tokens: dict[str, list[str]] = {}
         # skill -> (session, tools, prompt tokens, the skill's code version when it was made)
         self.bases: dict[str, tuple[Any, list, int, Any]] = {}
+        # skill -> a copy of its base that has also read ``worker_notes``, made on first use.
+        self.noted_bases: dict[str, Any] = {}
+        self.worker_notes = ""
         # The start every Worker's prompt shares, read once: each Worker continues a copy.
         self.worker_start = (f"<|turn>system\n{self.worker_prompt}\n\n"
                              "Selected skill instructions:\n\n")
@@ -287,7 +298,7 @@ class LiteRTAI:
                                max_num_tokens=MAX_TOKENS, cache_dir=str(path.parent))
 
     def _open_chat(self) -> dict[str, Any]:
-        """Chat's prompt for the skills now on, still to be read."""
+        """Chat's prompt for the skills now on, still to be read, without the user's notes."""
         skills, examples = dict(self.skills), dict(self.examples)
         catalog = "\n".join(f"- `{k}`: {v}" for k, v in skills.items()) or "- No skills are currently available."
         lines = "\n\n".join(f'User: {text}\n{{"skill_id": "{skill}", "respond": ""}}'
@@ -298,7 +309,7 @@ class LiteRTAI:
                   + "\n\n## Available skills\n\n" + catalog
                   + ("\n\n## Skill examples\n\n" + lines if lines else "")
                   + "\n\n" + self.chat_rules)
-        text = f"<|turn>system\n{system}<turn|>\n"
+        text = f"<|turn>system\n{system}"
         return {"key": (skills, examples), "session": self._session(120), "rest": text,
                 "tokens": len(self.engine.tokenize(text))}
 
@@ -306,20 +317,36 @@ class LiteRTAI:
         """One step in making Chat's prompt for the skills now on (all of it when limit is
         None). Once read, it replaces the one in use and the conversation is read into it."""
         with self.chat_lock:
+            key = self._chat_key()
             draft = self.chat_draft
-            if draft is not None and draft["key"] != (self.skills, self.examples):
-                draft["session"].close()  # the skills changed again meanwhile
-                draft = None
+            if draft is not None and draft["key"] not in (key, key[:2]):
+                draft["session"].close()  # the skills or notes changed again meanwhile
+                draft = self.chat_draft = None
             if draft is None:
-                draft = self.chat_draft = self._open_chat()
+                plain = self.chat_plain
+                if plain is None or plain["key"] != key[:2]:
+                    draft = self._open_chat()
+                else:
+                    end = self._notes_part(CHAT_RULES) + TURN_END
+                    draft = {"key": key, "session": plain["session"].clone(), "rest": end,
+                             "tokens": plain["tokens"] + len(self.engine.tokenize(end))}
+                self.chat_draft = draft
             if draft["rest"]:
                 self._read_some(draft, limit)
                 if draft["rest"]:
                     return
+            if len(draft["key"]) == 2:
+                if self.chat_plain is not None:
+                    self.chat_plain["session"].close()
+                self.chat_plain, self.chat_draft = draft, None
+                if limit is None:
+                    self._read_chat(None)  # now the notes
+                return
             if self.chat_base is not None:
                 self.chat_base.close()
             self.chat_base, self.chat_prompt_tokens = draft["session"], draft["tokens"]
             self.chat_built, self.chat_draft = draft["key"], None
+            self.user_changed = False
             self.choice_tokens = {c: [self.engine.detokenize([i]) for i in self.engine.tokenize(f' "{c}", "respond": "')]
                                   for c in [*sorted(draft["key"][0]), ""]}
             if self.chat_conv is not None:
@@ -328,8 +355,14 @@ class LiteRTAI:
             if CHAT_HISTORY and self.history:
                 self._rebuild_chat_locked()  # keep the conversation across the change
 
+    def _notes_part(self, rules: str) -> str:
+        return f"\n\n{rules}{self.notes}" if self.notes else ""
+
+    def _chat_key(self):
+        return self.skills, self.examples, self.notes
+
     def _chat_current(self) -> bool:
-        return self.chat_built == (self.skills, self.examples)
+        return self.chat_built == self._chat_key()
 
     async def start(self, skills: dict[str, str], examples: dict[str, tuple[str, ...]]) -> None:
         self.skills, self.examples = skills, examples
@@ -440,6 +473,7 @@ class LiteRTAI:
         async with self._request():
             await self.wait_for_save()
             self.history.clear()
+            self.user_changed = True
             if self.chat_conv is not None:
                 self.chat_conv.close()
                 self.chat_conv = None
@@ -465,6 +499,8 @@ class LiteRTAI:
 
     def _drop_worker(self, skill_id: str) -> None:
         self.bases.pop(skill_id)[0].close()
+        if skill_id in self.noted_bases:
+            self.noted_bases.pop(skill_id).close()
         if self.active["skill"] == skill_id:
             self.active["session"].close()
             self.active.update(skill=None, session=None, turns=0)
@@ -473,11 +509,31 @@ class LiteRTAI:
             entry["session"].close()
 
     async def _worker_base(self, skill_id: str):
-        """A skill's cached prompt, read now if the background has not finished it."""
+        """A skill's cached prompt, read now if the background has not finished it, and the
+        text that still has to follow it."""
         async with self.base_lock:
             while not await self._read_base(skill_id, None):
                 pass
-            return self.bases[skill_id]
+            session, tools, tokens, _ = self.bases[skill_id]
+            if not self.notes:
+                return session, tools, tokens, TURN_END
+            if skill_id not in self.noted_bases:
+                noted = {"session": session.clone(), "rest": self._notes_part(WORKER_RULES) + TURN_END}
+                await asyncio.to_thread(self._read_some, noted, None)
+                self.noted_bases[skill_id] = noted["session"]
+            return self.noted_bases[skill_id], tools, tokens + len(self.engine.tokenize(self.notes)) + 80, ""
+
+    def _forget_old_notes(self) -> None:
+        """The user changed what is on: no Worker may go on with what it read before."""
+        if self.worker_notes == self.notes:
+            return
+        self.worker_notes = self.notes
+        for session in [*self.noted_bases.values(), *(entry["session"] for entry in self.kept.values()),
+                        *([self.active["session"]] if self.active["session"] is not None else [])]:
+            session.close()
+        self.noted_bases.clear()
+        self.kept.clear()
+        self.active.update(skill=None, session=None, turns=0)
 
     async def _read_base(self, skill_id: str, limit: int | None) -> bool:
         """One step in making a skill's cached prompt (all that is left when limit is None);
@@ -523,6 +579,8 @@ class LiteRTAI:
                 thinking_config=L.ThinkingConfig(enable_thinking=False), automatic_tool_calling=False)
             system_turn = renderer.render_message_to_string("X").split("<|turn>user", 1)[0]
             renderer.close()
+            # Left open, so the user's notes can still follow (see _worker_base).
+            system_turn = system_turn.removesuffix(TURN_END)
             if system_turn.startswith(self.worker_start):
                 session, rest = self.shared["session"].clone(), system_turn[len(self.worker_start):]
             else:
@@ -652,6 +710,10 @@ class LiteRTAI:
     async def choose(self, message: str) -> tuple[str, str]:
         async with self._request():
             await self.wait_for_save()
+            if self.user_changed and self.chat_built[2] != self.notes:
+                # What the last user wrote must never reach this one, not even while the new
+                # prompt is still being read in the background.
+                await asyncio.to_thread(self._read_chat, None)
             skill, respond = await asyncio.to_thread(self._choose_skill, message)
             if skill and skill not in self.skills:
                 # Removed or switched off, but the prompt in use still lists it: read the new
@@ -779,10 +841,12 @@ class LiteRTAI:
 
     async def _execute(self, task: dict, call_tool: ToolCallback) -> tuple[dict, list]:
         skill = task["skill_id"]
-        base, tools, prompt_tokens, _ = await self._worker_base(skill)
+        self._forget_old_notes()
+        base, tools, prompt_tokens, end = await self._worker_base(skill)
         steps: list[dict] = []
         if not CHAT_HISTORY:
             session = LazySession(base.clone(), self._parts)
+            session.add(end)
             try:
                 out = await self._run_worker(task, session, tools, "", True, call_tool, steps)
             finally:
@@ -816,6 +880,7 @@ class LiteRTAI:
                 session, fresh = entry["session"], False
             else:
                 session, context, fresh = LazySession(base.clone(), self._parts), self._worker_context(skill), True
+                session.add(end)
             active.update(skill=skill, session=session, turns=0)
         try:
             out = await self._run_worker(task, session, tools, context, fresh, call_tool, steps)
@@ -838,10 +903,11 @@ class LiteRTAI:
             entry["session"].close()
         if self.active["session"] is not None:
             self.active["session"].close()
-        for session, *_ in self.bases.values():
+        for session in [*(base[0] for base in self.bases.values()), *self.noted_bases.values()]:
             session.close()
         for base in [*self.unfinished.values(), *([self.shared] if self.shared else []),
-                     *([self.chat_draft] if self.chat_draft else [])]:
+                     *([self.chat_draft] if self.chat_draft else []),
+                     *([self.chat_plain] if self.chat_plain else [])]:
             base["session"].close()
         if self.chat_conv is not None:
             self.chat_conv.close()

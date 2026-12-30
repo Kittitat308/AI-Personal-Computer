@@ -1,7 +1,8 @@
 {
   "type": "action",
-  "description": "Turns the screen brightness down one step (dimmer). Use when the user wants the screen dimmer or says it is too bright. Not for turning the screen off.",
+  "description": "Turns the screen brightness down one step (dimmer). Use only when the user asks for a dimmer screen or says it is too bright. Not when the screen is too dark, and not for turning the screen off.",
   "summary": "ลดความสว่างของหน้าจอ",
+  "tag": "หน้าจอ",
   "examples": [
     "ลดแสง",
     "ลดแสงจอ",

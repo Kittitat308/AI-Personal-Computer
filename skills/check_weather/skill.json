@@ -1,6 +1,7 @@
 {
   "description": "Gets the forecast: weather, rain, temperature, umbrella.",
   "summary": "ดูพยากรณ์อากาศ",
+  "tag": "ข้อมูล",
   "examples": [
     "เช็คอากาศ",
     "ดูอากาศ",
