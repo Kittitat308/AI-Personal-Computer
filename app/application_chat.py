@@ -1,5 +1,8 @@
 from app.application_support import *
 
+# Shown while the AI's context is full and a new session is being made.
+ROOM_STATUS = "กำลังเตรียมบทสนทนาต่อ"
+
 
 class ChatMixin:
     async def _enter_chat_session(self) -> None:
@@ -67,6 +70,8 @@ class ChatMixin:
                 self._show_error("\n".join(errors))
 
     async def _leave_chat_session(self) -> None:
+        if self._room_running():
+            self.room_task.cancel()
         async with self.session_lock:
             try:
                 await self._close_microphone_services()
@@ -85,6 +90,10 @@ class ChatMixin:
                 self.skill_choices = {}
                 self.window.chat.hide_report_button()
                 self._refresh_settings()
+
+    def _show_context(self) -> None:
+        if self.state.logged_in:
+            self.window.chat.context_meter.set_usage(*self.controller.local_ai.context_usage())
 
     def _on_typed_message(self, text: str) -> None:
         if self.state.locked or (
@@ -152,6 +161,7 @@ class ChatMixin:
                 self.window.chat.set_busy(True, "กำลังโหลด AI")
                 await asyncio.shield(self.ai_start)
                 self.window.chat.set_busy(True, "AI กำลังประมวลผล")
+            await self._wait_for_room(text)
             # A skill being replaced by the skill builder is never run half way.
             async with self.controller.task_lock:
                 chat = await self.controller.generate_chat(text)
@@ -189,6 +199,40 @@ class ChatMixin:
                 self.window.chat.set_busy(False)
             if screen_off:  # whoever turns the screen on again must be the owner
                 self.lock_by_user()
+        # At once, not when the next request comes: that one then need not wait.
+        if self.state.logged_in and not self._room_running():
+            self.room_task = asyncio.create_task(self._make_room())
+
+    def _room_running(self) -> bool:
+        return self.room_task is not None and not self.room_task.done()
+
+    async def _make_room(self, message: str = "") -> None:
+        """Starts a new AI session if the context is full, and says so on the page."""
+        def started() -> None:
+            self.making_room = True
+            if self.state.assistant_busy:
+                self.window.chat.set_busy(True, ROOM_STATUS)
+            else:
+                self.window.chat.show_status(ROOM_STATUS)
+
+        try:
+            await self.controller.local_ai.make_room(message, started)
+        except Exception as error:
+            print(f"CONTEXT ERROR: {error}")
+        finally:
+            if self.making_room and not self.state.assistant_busy:
+                self.window.chat.show_status("")
+            self.making_room = False
+
+    async def _wait_for_room(self, message: str) -> None:
+        """Before a request: a new session still being made is finished first. Stopping the
+        request stops that too; it is then made again before the next one."""
+        if self._room_running():
+            if self.making_room:
+                self.window.chat.set_busy(True, ROOM_STATUS)
+            await asyncio.shield(self.room_task)
+        await self._make_room(message)
+        self.window.chat.set_busy(True, "AI กำลังประมวลผล")
 
     def _speak(self, text: str) -> asyncio.Future | None:
         if self.state.tts_enabled and not self.state.locked:
@@ -561,6 +605,8 @@ class ChatMixin:
         if self.operation_canceling or self.state.locked:
             return
         self.operation_canceling = True
+        if self._room_running():
+            self.room_task.cancel()
         self.window.chat.set_busy(True, "กำลังหยุดการทำงาน")
         asyncio.create_task(self._stop_current_operation())
 

@@ -66,6 +66,8 @@ class DesktopApplication(
         self.push_to_talk_recording = False
         self.resume_voice_listener_after_push = False
         self.current_operation: asyncio.Task | None = None
+        self.room_task: asyncio.Task | None = None  # a new AI session being made
+        self.making_room = False
         self.stt_in_progress = False
         self.operation_canceling = False
         self.session_lock = asyncio.Lock()
@@ -102,6 +104,11 @@ class DesktopApplication(
         self.preview_timer = QTimer()
         self.preview_timer.setInterval(80)
         self.preview_timer.timeout.connect(self._update_camera_preview)
+        # The AI saves a turn after its answer is shown, so the size is looked at regularly.
+        self.context_timer = QTimer()
+        self.context_timer.setInterval(500)
+        self.context_timer.timeout.connect(self._show_context)
+        self.context_timer.start()
         self.login_timer = QTimer()
         self.login_timer.setInterval(1_000)
         self.login_timer.timeout.connect(self._schedule_login_face_check)

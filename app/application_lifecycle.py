@@ -152,6 +152,8 @@ class LifecycleMixin:
             errors.append(str(error))
         if self.ai_start is not None and not self.ai_start.done():
             self.ai_start.cancel()
+        if self._room_running():
+            self.room_task.cancel()
         try:
             await self.controller.close()
         except Exception as error:

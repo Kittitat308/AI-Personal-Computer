@@ -287,7 +287,9 @@ class ChatPage(QWidget):
         self.send_button.setCursor(Qt.PointingHandCursor)
         self.send_button.setEnabled(False)
         self.send_button.clicked.connect(self._primary_action)
+        self.context_meter = ContextMeter()
         actions.addStretch()
+        actions.addWidget(self.context_meter)
         actions.addWidget(self.mic_button)
         actions.addWidget(self.send_button)
         self.composer_layout.addLayout(actions)
@@ -331,6 +333,7 @@ class ChatPage(QWidget):
         for button in (self.mic_button, self.send_button):
             button.setFixedSize(px(38), px(38))
             button.setIconSize(QSize(px(20), px(20)))
+        self.context_meter.apply_scale()
         self._show_mic_icon()
         self._show_send_icon()
         for button in self.message_column.findChildren(QPushButton):
@@ -545,6 +548,11 @@ class ChatPage(QWidget):
         self.send_button.setEnabled(True if busy else bool(self.input.toPlainText().strip()))
         self._update_send_enabled()
         self._show_send_icon()
+
+    def show_status(self, text: str) -> None:
+        """Something the system does while a new request can still be sent."""
+        if not self._busy:
+            self._show_status(text)
 
     def _show_status(self, text: str, error: bool = False) -> None:
         self.activity_status.setProperty("error", error)

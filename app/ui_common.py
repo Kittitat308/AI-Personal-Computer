@@ -326,6 +326,57 @@ class ToggleSwitch(QAbstractButton):
         painter.drawEllipse(QPointF(center, height / 2), height * 0.36, height * 0.36)
 
 
+class ContextMeter(QWidget):
+    """A small bar: how much of the AI's context is used. The numbers show on hover."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.used = self.limit = 0
+        self.setAccessibleName("Context")
+        self.apply_scale()
+
+    def apply_scale(self) -> None:
+        self.setFixedSize(px(44), px(38))  # taller than the bar, so it is easy to point at
+
+    def set_usage(self, used: int, limit: int) -> None:
+        if (used, limit) == (self.used, self.limit):
+            return
+        self.used, self.limit = used, limit
+        text = ""
+        if limit:
+            percent = min(100, round(100 * used / limit))
+            text = (f"Context {used / 1000:.1f}K / {limit / 1000:.1f}K ({percent}%)\n"
+                    "เมื่อใกล้เต็ม AI จะจำเฉพาะบทสนทนาล่าสุด\n"
+                    "เรื่องที่อยากให้จำตลอด ใส่ไว้ใน System Prompt ได้")
+        self.setToolTip(text)
+        self.setAccessibleDescription(text)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        del event
+        if not self.limit:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        height = px(8)
+        bar = QRectF(px(4), (self.height() - height) / 2, self.width() - px(8), height)
+        painter.setBrush(QColor(color("border")))
+        painter.drawRoundedRect(bar, height / 2, height / 2)
+        if self.used:
+            bar.setWidth(max(height, bar.width() * min(1, self.used / self.limit)))
+            painter.setBrush(QColor(color("text" if self.underMouse() else "solid_hover")))
+            painter.drawRoundedRect(bar, height / 2, height / 2)
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        self.update()
+
+
 class CameraView(QLabel):
     """The camera picture with rounded corners, or a text when there is none."""
 

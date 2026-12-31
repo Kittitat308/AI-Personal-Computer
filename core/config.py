@@ -50,7 +50,9 @@ def _names(value: str) -> tuple[str, ...]:
 # true: Chat and Worker see the recent conversation. false: every request
 # stands alone (the earlier design, kept as a switch).
 CHAT_HISTORY = os.getenv("CHAT_HISTORY", "true").strip().casefold() == "true"
-# Turns Chat keeps; its running session is rebuilt once it holds twice this many.
+# Tokens of the newest turns Chat takes along when its context is full and a new session starts.
+CHAT_KEEP_TOKENS = int(os.getenv("CHAT_KEEP_TOKENS", "").strip() or 1500)
+# Turns a Worker's session holds before it starts afresh.
 HISTORY_TURNS = int(os.getenv("HISTORY_TURNS", "").strip() or 6)
 # Turns a Worker reads when its skill takes over from another skill.
 WORKER_HISTORY_TURNS = int(os.getenv("WORKER_HISTORY_TURNS", "").strip() or 2)

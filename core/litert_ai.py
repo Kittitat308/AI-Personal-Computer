@@ -5,10 +5,12 @@ tool) are made by scoring the possible next tokens; only tool arguments and
 Thai answers are generated. Every prompt part that does not change is read
 once into a cached session, and each request continues a clone of it.
 
-With history on, Chat keeps a running session of the recent turns, including
-the data that read-only skills returned, and saves each finished turn in the
-background while the answer is spoken. A Worker keeps its session while its
-skill is used again; a KEEP_SESSION_SKILLS session is parked rather than closed.
+With history on, Chat keeps a running session of the conversation, including the
+data that read-only skills returned, and saves each finished turn in the
+background while the answer is spoken. When its context is full, a new session
+starts from the prompt and the newest turns, and the older ones are forgotten.
+A Worker keeps its session while its skill is used again; a KEEP_SESSION_SKILLS
+session is parked rather than closed.
 
 The system is ready once Chat's prompt is read: conversation and action skills
 work from then on. The Workers' prompts are read afterwards in short pieces,
@@ -30,6 +32,7 @@ import litert_lm as L
 from core.config import (
     AI_THREADS,
     CHAT_HISTORY,
+    CHAT_KEEP_TOKENS,
     HISTORY_TURNS,
     KEEP_SESSION_SKILLS,
     MAX_TOKENS,
@@ -55,7 +58,7 @@ BACKGROUND_READ_LIMIT = 128
 # Quiet seconds after a request before background reading goes on (its answer's speech
 # is being made then).
 QUIET_SECONDS = 3
-# Characters of a tool result and of a spoken reply kept in history.
+# Characters of a tool result kept in history, and of a reply a Worker reads (Chat reads all of it).
 RESULT_CHARS = 1500
 REPLY_CHARS = 200
 # Most a Worker may write as one answer. Answers end at their closing quote, so short
@@ -241,10 +244,11 @@ class LiteRTAI:
         self.broken: dict[str, Any] = {}  # skill -> the version whose prompt could not be made
         # History mode.
         self.history: list[dict[str, Any]] = []
-        self.chat_conv = None
-        self.chat_conv_turns = 0
+        self.conv: dict[str, Any] | None = None  # Chat's running session (see _open_conv)
         self.turn_count = 0  # turns recorded so far (each history entry keeps its number "n")
-        self.chat_conv_tokens = 0
+        self.cuts = 0  # how many times older turns were dropped from the history
+        self.room_stop = threading.Event()  # set to give up the new session being made
+        self.room_job: asyncio.Future | None = None
         self.chat_prompt_tokens = 0
         self.active: dict[str, Any] = {"skill": None, "session": None, "turns": 0}
         self.kept: dict[str, dict[str, Any]] = {}
@@ -320,7 +324,7 @@ class LiteRTAI:
             key = self._chat_key()
             draft = self.chat_draft
             if draft is not None and draft["key"] not in (key, key[:2]):
-                draft["session"].close()  # the skills or notes changed again meanwhile
+                self._close_draft()  # the skills or notes changed again meanwhile
                 draft = self.chat_draft = None
             if draft is None:
                 plain = self.chat_plain
@@ -342,6 +346,20 @@ class LiteRTAI:
                 if limit is None:
                     self._read_chat(None)  # now the notes
                 return
+            # The conversation is read into it too, while the old session still answers.
+            conv = draft.get("conv")
+            if CHAT_HISTORY and self.history:
+                if conv is not None and conv["cuts"] != self.cuts:
+                    conv["session"].close()  # older turns were dropped meanwhile
+                    conv = None
+                if conv is None:
+                    conv = draft["conv"] = self._open_conv(draft["session"], draft["tokens"])
+                while self._read_turns(conv, limit or READ_LIMIT):
+                    if limit is not None:
+                        return
+            elif conv is not None:
+                conv["session"].close()
+                conv = None
             if self.chat_base is not None:
                 self.chat_base.close()
             self.chat_base, self.chat_prompt_tokens = draft["session"], draft["tokens"]
@@ -349,11 +367,14 @@ class LiteRTAI:
             self.user_changed = False
             self.choice_tokens = {c: [self.engine.detokenize([i]) for i in self.engine.tokenize(f' "{c}", "respond": "')]
                                   for c in [*sorted(draft["key"][0]), ""]}
-            if self.chat_conv is not None:
-                self.chat_conv.close()
-                self.chat_conv = None
-            if CHAT_HISTORY and self.history:
-                self._rebuild_chat_locked()  # keep the conversation across the change
+            self._use_conv(conv)
+
+    def _close_draft(self) -> None:
+        if self.chat_draft is not None:
+            if self.chat_draft.get("conv"):
+                self.chat_draft["conv"]["session"].close()
+            self.chat_draft["session"].close()
+            self.chat_draft = None
 
     def _notes_part(self, rules: str) -> str:
         return f"\n\n{rules}{self.notes}" if self.notes else ""
@@ -416,7 +437,7 @@ class LiteRTAI:
         await asyncio.gather(*(self.registry.start_runtimes(self.registry.resolve([skill_id]))
                                for skill_id in self._unread_workers()), return_exceptions=True)
         failures: dict[str, int] = {}
-        while not self.closing and (not self._chat_current() or self._unread_workers()):
+        while not self.closing and self._something_to_read():
             if not self._idle():
                 await asyncio.sleep(0.2)
                 continue
@@ -426,10 +447,7 @@ class LiteRTAI:
                 if not self._chat_current():
                     await asyncio.to_thread(self._read_chat, BACKGROUND_READ_LIMIT)
                     continue
-                todo = self._unread_workers()
-                if not todo:
-                    continue
-                skill_id = todo[0]
+                skill_id = self._unread_workers()[0]
                 try:
                     await self._read_base(skill_id, BACKGROUND_READ_LIMIT)
                 except Exception as error:
@@ -452,7 +470,14 @@ class LiteRTAI:
             for skill_id in list(self.bases):
                 if self._base_key(skill_id) != self.bases[skill_id][3]:
                     self._drop_worker(skill_id)
-        if self.preparing.done() and not self.closing and (not self._chat_current() or self._unread_workers()):
+        self._prepare_more()
+
+    def _something_to_read(self) -> bool:
+        return not self._chat_current() or bool(self._unread_workers())
+
+    def _prepare_more(self) -> None:
+        if (self.preparing is not None and self.preparing.done() and not self.closing
+                and self._something_to_read()):
             self.preparing = asyncio.create_task(self._prepare())
 
     async def wait_until_read(self, skill_ids: list[str]) -> None:
@@ -470,20 +495,30 @@ class LiteRTAI:
     async def reset_history(self) -> None:
         """Forgets the conversation (another user signed in): Chat's session, every Worker
         session and the history. The cached prompts stay."""
+        self.room_stop.set()
         async with self._request():
             await self.wait_for_save()
-            self.history.clear()
-            self.user_changed = True
-            if self.chat_conv is not None:
-                self.chat_conv.close()
-                self.chat_conv = None
-            self.chat_conv_turns = self.chat_conv_tokens = 0
+            if self.room_job is not None:
+                await asyncio.wait({self.room_job})  # it stops within a few turns' reading
+            self._forget_chat()
             if self.active["session"] is not None:
                 self.active["session"].close()
             self.active.update(skill=None, session=None, turns=0)
             for entry in self.kept.values():
                 entry["session"].close()
             self.kept.clear()
+
+    def _close_chat(self) -> None:
+        with self.chat_lock:  # after a new session that was stopped has let go
+            self._close_draft()
+            self._use_conv(None)
+
+    def _forget_chat(self) -> None:
+        # A stopped request may still be in Chat, but on its own copy of the session.
+        self.history = []
+        self.cuts += 1
+        self.user_changed = True
+        self._use_conv(None)
 
     def _base_key(self, skill_id: str):
         """What a Worker's cached prompt was made from: the skill's code and its skill.md (read
@@ -611,61 +646,145 @@ class LiteRTAI:
         if with_data and turn["skill"] in RAW_DATA_SKILLS and turn["result"] is not None:
             data = (f"{turn['skill']} read (answer from this if it contains the answer; otherwise choose "
                     f"{turn['skill']}): " + json.dumps(turn["result"], ensure_ascii=False)[:RESULT_CHARS] + "\n")
-        reply = json.dumps({"skill_id": turn["skill"], "respond": clip(turn["reply"]).replace('"', "'")},
+        reply = json.dumps({"skill_id": turn["skill"], "respond": turn["reply"].replace('"', "'")},
                            ensure_ascii=False)
         return USER_PART.format(text=turn["user"]) + data + reply + "<turn|>\n"
 
+    def context_usage(self) -> tuple[int, int]:
+        """Tokens in Chat's context (its prompt and the conversation) and the most it holds;
+        (0, 0) before the prompt is read."""
+        conv = self.conv
+        if not self.chat_prompt_tokens:
+            return 0, 0
+        return (conv["tokens"] if conv else self.chat_prompt_tokens), MAX_TOKENS
+
+    def _count(self, text: str) -> int:
+        return len(self.engine.tokenize(text))
+
+    def _recent(self, turns: list[dict], room: int) -> list[dict]:
+        """The newest of these turns that fit in ``room`` tokens, each one whole. A newest turn
+        that is too long by itself is kept with its reply shortened and without its data."""
+        first, seen = len(turns), set()  # only each skill's newest data is read
+        while first:
+            turn = turns[first - 1]
+            room -= self._count(self._chat_turn_text(turn, turn["skill"] not in seen))
+            if room < 0:
+                break
+            seen.add(turn["skill"])
+            first -= 1
+        if turns and first == len(turns):
+            short = {**turns[-1], "reply": clip(turns[-1]["reply"]), "result": None}
+            if self._count(self._chat_turn_text(short)) <= room + self._count(self._chat_turn_text(turns[-1])):
+                return [short]
+        return turns[first:]
+
+    def _open_conv(self, base, tokens: int, history: list[dict] | None = None) -> dict[str, Any]:
+        """A running session that has read Chat's prompt (``base``). _read_turns() then reads
+        the turns after number ``last`` into it."""
+        turns = list(self.history if history is None else history)
+        fits = self._recent(turns, MAX_TOKENS - tokens - NEXT_TURN_ROOM // 3)
+        return {"session": base.clone(), "tokens": tokens, "cuts": self.cuts,
+                "last": fits[0]["n"] - 1 if fits else self.turn_count}
+
+    def _read_turns(self, conv: dict, limit: int, history: list[dict] | None = None) -> bool:
+        """Reads the next turns, up to ``limit`` tokens (at least one turn); False when there are
+        none. Only each skill's newest data is read: an older result is out of date."""
+        turns = list(self.history if history is None else history)
+        newest = {turn["skill"]: turn["n"] for turn in turns}
+        chunk, size = "", 0
+        for turn in turns:
+            if turn["n"] <= conv["last"]:
+                continue
+            text = self._chat_turn_text(turn, newest[turn["skill"]] == turn["n"])
+            tokens = self._count(text)
+            if chunk and size + tokens > limit:
+                break
+            chunk, size = chunk + text, size + tokens
+            last = turn["n"]
+        if not chunk:
+            return False
+        for part in self._parts(chunk):
+            conv["session"].run_prefill([part])
+        conv["last"] = last
+        conv["tokens"] += size
+        return True
+
+    def _use_conv(self, conv: dict | None) -> None:
+        old, self.conv = self.conv, conv
+        if old is not None:
+            old["session"].close()
+
     def _rebuild_chat(self) -> None:
         with self.chat_lock:
-            self._rebuild_chat_locked()
-
-    def _rebuild_chat_locked(self) -> None:
-        """A fresh running session from the cached prompt and the last turns. Only each skill's
-        newest data is read: an older result of the same skill is out of date."""
-        if self.chat_conv is not None:
-            self.chat_conv.close()
-        self.chat_conv = self.chat_base.clone()
-        window = self.history[-HISTORY_TURNS:]
-        newest = {turn["skill"]: i for i, turn in enumerate(window)}
-        chunk = ""
-        for i, turn in enumerate(window):
-            text = self._chat_turn_text(turn, newest[turn["skill"]] == i)
-            if chunk and len(self.engine.tokenize(chunk + text)) > READ_LIMIT:
-                self.chat_conv.run_prefill([chunk])
-                chunk = text
-            else:
-                chunk += text
-        if chunk:
-            self.chat_conv.run_prefill([chunk])
-        self.chat_conv_turns = len(window)
-        self.chat_conv_tokens = self.chat_prompt_tokens + sum(
-            len(self.engine.tokenize(self._chat_turn_text(turn, newest[turn["skill"]] == i)))
-            for i, turn in enumerate(window))
+            self._use_conv(None)
+            conv = self._open_conv(self.chat_base, self.chat_prompt_tokens)
+            while self._read_turns(conv, READ_LIMIT):
+                pass
+            self._use_conv(conv)
 
     def _save_turn(self) -> None:
+        """Adds the newest turn to Chat's running session (run in the background)."""
         with self.chat_lock:
-            self._save_turn_locked()
+            if self.conv is None:
+                self._rebuild_chat()
+            elif self.conv["tokens"] + self._count(self._chat_turn_text(self.history[-1])) > MAX_TOKENS:
+                self._start_over("", threading.Event())  # a very long turn
+            else:
+                self._read_turns(self.conv, READ_LIMIT)
 
-    def _save_turn_locked(self) -> None:
-        """Adds the newest turn to Chat's running session (run in the background). It is rebuilt
-        from the last turns when it holds twice that many, or before it would get too full for
-        one more turn and request (long tool results fill it faster)."""
-        turn = self._chat_turn_text(self.history[-1])
-        tokens = len(self.engine.tokenize(turn))
-        if (self.chat_conv is None or self.chat_conv_turns >= 2 * HISTORY_TURNS
-                or self.chat_conv_tokens + tokens + NEXT_TURN_ROOM > MAX_TOKENS):
-            self._rebuild_chat()
-        else:
-            self.chat_conv.run_prefill([turn])
-            self.chat_conv_turns += 1
-            self.chat_conv_tokens += tokens
+    # ---- a full context ----
+
+    def needs_room(self, message: str = "") -> bool:
+        """Too little of Chat's context is left for this request, or for an ordinary next one."""
+        if not CHAT_HISTORY or not self.history or self.conv is None:
+            return False
+        return self.conv["tokens"] + self._room(message) > MAX_TOKENS
+
+    def _room(self, message: str) -> int:
+        return max(NEXT_TURN_ROOM, self._count(message) + NEXT_TURN_ROOM // 3)
+
+    async def make_room(self, message: str = "", on_start: Callable[[], None] | None = None) -> None:
+        """When Chat's context is full: goes on in a new session with the newest turns.
+        Cancelled, the conversation stays as it was."""
+        await self.wait_for_save()
+        if not self.needs_room(message):
+            return
+        if on_start is not None:
+            on_start()
+        async with self._request():
+            stop = self.room_stop = threading.Event()
+            job = self.room_job = asyncio.ensure_future(asyncio.to_thread(self._start_over, message, stop))
+            try:
+                await asyncio.shield(job)
+            except asyncio.CancelledError:
+                stop.set()
+                await asyncio.wait({job})
+                raise
+
+    def _start_over(self, message: str, stop: threading.Event) -> None:
+        with self.chat_lock:
+            free = MAX_TOKENS - self._room(message) - self.chat_prompt_tokens
+            # At most half of what is free, so the context is not full again right away.
+            keep = self._recent(self.history, min(CHAT_KEEP_TOKENS, free // 2))
+            conv = self._open_conv(self.chat_base, self.chat_prompt_tokens, keep)
+            while not stop.is_set() and self._read_turns(conv, READ_LIMIT // 3, keep):
+                pass
+            if stop.is_set():
+                conv["session"].close()
+                return
+            self.history = keep
+            self.cuts += 1
+            conv["cuts"] = self.cuts
+            self._use_conv(conv)
+
+    # ---- Chat's choice ----
 
     def _choose_skill(self, message: str) -> tuple[str, str]:
         with self.chat_lock:
             return self._choose_skill_locked(message)
 
     def _choose_skill_locked(self, message: str) -> tuple[str, str]:
-        session = (self.chat_conv or self.chat_base).clone()
+        session = (self.conv["session"] if self.conv else self.chat_base).clone()
         try:
             session.run_prefill([USER_PART.format(text=message) + CHAT_PREFIX])
             remaining = {c: list(t) for c, t in self.choice_tokens.items()}
@@ -701,13 +820,11 @@ class LiteRTAI:
             await asyncio.wrap_future(save)
         except Exception:
             # A failed save leaves Chat's session unknown; it is rebuilt from history.
-            if self.chat_conv is not None:
-                self.chat_conv.close()
-                self.chat_conv = None
             if CHAT_HISTORY and self.history:
                 await asyncio.to_thread(self._rebuild_chat)
 
     async def choose(self, message: str) -> tuple[str, str]:
+        await self.make_room(message)
         async with self._request():
             await self.wait_for_save()
             if self.user_changed and self.chat_built[2] != self.notes:
@@ -733,7 +850,6 @@ class LiteRTAI:
         self.turn_count += 1
         self.history.append({"n": self.turn_count, "user": user, "skill": skill, "calls": calls,
                              "result": results[-1] if results else None, "reply": reply})
-        del self.history[:-2 * HISTORY_TURNS]
         self.pending_save = self.background.submit(self._save_turn)
 
     # ---- Worker ----
@@ -869,7 +985,7 @@ class LiteRTAI:
             context = ""
             if entry is not None:
                 # Back to a parked session: it reads only the turns it missed, with the new request.
-                missed = [t for t in self.history if t["n"] > entry["seen"]]
+                missed = [t for t in self.history if t["n"] > entry["seen"]][-2 * HISTORY_TURNS:]
                 lines = [f"User: {t['user']}\nSystem said: {clip(t['reply'])}" for t in missed]
                 context = ("While you were away (other skills, oldest first):\n" + "\n".join(lines) + "\n\n"
                            if missed else "")
@@ -895,6 +1011,7 @@ class LiteRTAI:
 
     async def close(self) -> None:
         self.closing = True
+        self.room_stop.set()
         if self.preparing is not None:
             await self.preparing  # stops after the piece it is reading
         await self.wait_for_save()
@@ -906,11 +1023,9 @@ class LiteRTAI:
         for session in [*(base[0] for base in self.bases.values()), *self.noted_bases.values()]:
             session.close()
         for base in [*self.unfinished.values(), *([self.shared] if self.shared else []),
-                     *([self.chat_draft] if self.chat_draft else []),
                      *([self.chat_plain] if self.chat_plain else [])]:
             base["session"].close()
-        if self.chat_conv is not None:
-            self.chat_conv.close()
+        await asyncio.to_thread(self._close_chat)
         if self.chat_base is not None:
             self.chat_base.close()
         self.engine = None
